@@ -2,6 +2,23 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
+## 0.7.0
+
+### Results grid
+
+- A button in each column header opens a menu to sort the column and to tick the values to keep. Filters on several columns combine, and the exports follow them. It replaces the sort arrow.
+- Click a column's name to select it and see its count, nulls, distinct values, sum, average, standard deviation, minimum, quartiles and maximum, or the most common value of a column that is not all numbers.
+- Select two or more cells to see their count, sum and average under the grid.
+- Results and Messages are tabs, with the row count beside one **Export** menu for CSV and JSON.
+
+### Window
+
+- Hide or show the sidebar with the button in the status bar or `Ctrl+Shift+B` (`Cmd+B` on macOS).
+- **Interface size** in Settings makes text, icons and controls smaller or larger.
+- The toolbar has a Format button. Cancel shows above the results while a query runs.
+- The status bar shows the connection, time, and rows × columns separately.
+- A first start without connections offers to add one, or to open a file or folder.
+
 ## 0.6.0
 
 - The dbt view shows lineage in a panel under the tree instead of inside it. Select a model or source to see what it reads and what reads it; models no longer expand into `↑` and `↓` rows.
