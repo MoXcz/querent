@@ -18,10 +18,12 @@ Above the grid sit a tab per result set, Messages, the row count, and an Export 
 | To | Do |
 | --- | --- |
 | Keep only matching rows | type in "Filter rows" under the grid |
-| Sort | click a column's sort arrow (NULL first, numbers by value) |
+| Sort | click the button that shows in a column's header and pick ascending or descending (NULL first, numbers by value); pick it again to undo |
+| Keep only some values of a column | click the same button, tick the values and press Apply (after a search, Apply keeps only the ticked matches); a mark in the header shows the filter. A new run clears it |
 | Select cells | click a cell, then drag or Shift-click to another; a border marks the rectangle |
 | Select whole rows | click a row number; drag down the numbers or Shift-click another for more |
 | Select the whole result | click the empty corner above the row numbers |
+| Describe a column | click its name: count, nulls, distinct values, sum, average, standard deviation, minimum, quartiles and maximum, or the most common value of a column that is not all numbers; Shift-click another name selects the columns between |
 | Add up cells | select two or more; their count, sum and average show under the grid; text counts too, but the sum and average cover only the numbers |
 | Copy the selected cells | `Ctrl+C`; `Ctrl+Shift+C` adds a line of their column names (Cmd on macOS), or right-click |
 | Copy a row, with or without column names, or every row | right-click a row |

@@ -27,11 +27,12 @@ use sql_text::vim::{Buffer, Edit, Key, Mode, Vim};
 use tokio::sync::Mutex;
 
 use crate::KEY_CONTEXT;
+use crate::cell_stats::{SelectionStats, group_digits};
 use crate::connections::{self, ConnectionStore};
 use crate::database_picker::{DatabaseChoices, DatabaseSelect};
 use crate::history;
 use crate::lsp_servers::LspServers;
-use crate::results_table::{CellRange, ResultsTable, group_digits};
+use crate::results_table::{CellRange, ResultsTable};
 use crate::schema_cache::{self, SchemaCache};
 use crate::settings::{self, SettingsStore};
 use crate::sql_language::{SqlCompletions, SqlHover, TabTarget};
@@ -182,11 +183,13 @@ pub struct QueryTab {
     filter_input: Entity<InputState>,
     /// Pending filter pass; replacing it restarts the delay.
     filter_task: Option<Task<()>>,
-    /// Count, sum and average of the selected cells, under the grid.
-    selection_summary: Option<SharedString>,
-    /// The selection that summary is for, or is being computed for.
+    /// What the selected cells add up to, under the grid.
+    selection_stats: Option<SelectionStats>,
+    /// The selection those are for, or are being computed for.
     summarized: Option<CellRange>,
     summary_task: Option<Task<()>>,
+    /// The grid's column filters the rows were last filtered by.
+    seen_column_filters: u64,
     /// The next run ignores the row limit ("Run again without limit").
     without_row_limit: bool,
     /// The last run left a transaction open on this tab's connection.
@@ -267,7 +270,7 @@ impl QueryTab {
             cx.on_focus_in(&database_select.focus_handle(cx), window, |this, _, cx| {
                 this.request_databases(cx);
             }),
-            cx.observe(&results, |this, _, cx| this.summarize_selection(cx)),
+            cx.observe(&results, |this, _, cx| this.on_grid_changed(cx)),
             cx.observe_global_in::<SchemaCache>(window, Self::on_schema_cache_changed),
             cx.observe_global_in::<ConnectionStore>(window, Self::on_connections_changed),
             // The editor notifies on every cursor move and caret blink.
@@ -282,10 +285,7 @@ impl QueryTab {
             }),
             cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.schedule_syntax_check(cx);
-                    this.refresh_modified(cx);
-                    // The first-run screen hides once the tab has text.
-                    cx.notify();
+                    this.on_text_changed(cx);
                 }
             }),
         ];
@@ -309,9 +309,10 @@ impl QueryTab {
             show_messages: false,
             filter_input,
             filter_task: None,
-            selection_summary: None,
+            selection_stats: None,
             summarized: None,
             summary_task: None,
+            seen_column_filters: 0,
             without_row_limit: false,
             open_transaction: false,
             last_run: None,
@@ -331,6 +332,13 @@ impl QueryTab {
             file: files::TabFile::default(),
             _subscriptions: subscriptions,
         }
+    }
+
+    fn on_text_changed(&mut self, cx: &mut Context<Self>) {
+        self.schedule_syntax_check(cx);
+        self.refresh_modified(cx);
+        // The first-run screen hides once the tab has text.
+        cx.notify();
     }
 
     fn intercept_vim_keys(cx: &mut Context<Self>) -> Subscription {

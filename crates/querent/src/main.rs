@@ -1,6 +1,8 @@
 // Without this, Windows opens a console window next to the app.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod cell_stats;
+mod column_menu;
 mod command_palette;
 mod connection_form;
 mod connections;
@@ -95,7 +97,7 @@ fn main() -> anyhow::Result<()> {
 // Icons beyond gpui-kit's default set, embedded one by one.
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [CircleStop, DatabaseZap, Download, WandSparkles]
+    [CircleStop, DatabaseZap, Download, ListFilter, WandSparkles]
 );
 
 struct AppAssets;

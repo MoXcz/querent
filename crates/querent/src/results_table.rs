@@ -1,16 +1,20 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, ClipboardItem, Context, Focusable as _, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, actions, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled, TextAlign, Window, actions, div,
+    prelude::FluentBuilder as _, px,
 };
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sql_db::{Headers, ResultSet, Value};
 
+use crate::column_menu::{COLUMN_HEADER_GROUP, ColumnFilter, ColumnMenu, ColumnMenuButton};
 use crate::themes::BASE_FONT_SIZE;
 
 /// "Copy all rows" is offered up to this many; beyond it, Export CSV is the tool.
@@ -23,6 +27,8 @@ const MAX_VIEWED_CHARACTERS: usize = 20_000;
 const CHARACTER_WIDTH: f32 = 7.5;
 const MIN_COLUMN_WIDTH: f32 = 60.;
 const MAX_COLUMN_WIDTH: f32 = 420.;
+/// Room next to a column's name for a sort and a filter mark.
+const HEADER_MARKS_WIDTH: f32 = 32.;
 /// Rows sampled to size columns; scanning all rows would stall large results.
 const WIDTH_SAMPLE_ROWS: usize = 200;
 
@@ -71,8 +77,33 @@ impl CellRange {
 /// Selected cells with what it takes to read them away from the grid.
 pub struct SelectedCells {
     pub range: CellRange,
+    /// The one column selected from its first shown row to its last.
+    pub whole_column: Option<SharedString>,
     result: Arc<ResultSet>,
     order: Option<Arc<Vec<usize>>>,
+}
+
+impl SelectedCells {
+    /// Row by row, in the order the grid shows them.
+    pub fn values(&self) -> impl Iterator<Item = &Value> {
+        self.range
+            .rows()
+            .filter_map(|grid_row| match &self.order {
+                Some(order) => order.get(grid_row).copied(),
+                None => Some(grid_row),
+            })
+            .filter_map(|row| self.result.rows.get(row))
+            .flat_map(|row| {
+                self.range
+                    .columns()
+                    .filter_map(move |column| row.get(column))
+            })
+    }
+
+    /// The result was cut, so there may be rows these cells leave out.
+    pub fn truncated(&self) -> bool {
+        self.result.truncated
+    }
 }
 
 /// The text a copy of the selected cells puts on the clipboard.
@@ -83,12 +114,20 @@ pub enum CopiedRows {
     Text(String),
 }
 
+/// The filtered columns of the result, by index.
+pub type ColumnFilters = BTreeMap<usize, ColumnFilter>;
+
 #[derive(Default)]
 pub struct ResultsTable {
     result: Arc<ResultSet>,
     columns: Vec<Column>,
     /// Rows the filter keeps, in the order the server sent them; `None` keeps every row.
     filtered: Option<Arc<Vec<usize>>>,
+    column_filters: ColumnFilters,
+    /// Bumped per change of `column_filters`, so the tab knows to filter again.
+    column_filters_revision: u64,
+    /// The open header menu.
+    column_menu: Option<Entity<ColumnMenu>>,
     sort: Option<(usize, ColumnSort)>,
     /// Row numbers of `result` as the grid shows them, after the filter and the sort; the rows are not copied.
     order: Option<Arc<Vec<usize>>>,
@@ -113,16 +152,17 @@ impl ResultsTable {
                     .map(|value| value.to_string().chars().count())
                     .max()
                     .unwrap_or(0);
-                let characters = widest_value.max(column.name.chars().count()) + 2;
                 #[expect(clippy::cast_precision_loss, reason = "character counts are small")]
-                let width =
-                    (characters as f32 * CHARACTER_WIDTH).clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH);
+                let text_width = |characters: usize| (characters + 2) as f32 * CHARACTER_WIDTH;
+                let name_width = text_width(column.name.chars().count()) + HEADER_MARKS_WIDTH;
+                let width = text_width(widest_value)
+                    .max(name_width)
+                    .clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH);
                 let mut table_column = Column::new(
                     SharedString::from(format!("column-{index}")),
                     column.name.clone(),
                 )
-                .width(px(width))
-                .sortable();
+                .width(px(width));
                 if result
                     .rows
                     .first()
@@ -138,6 +178,8 @@ impl ResultsTable {
             self.columns.insert(0, row_number_column());
         }
         self.result = result;
+        self.column_filters.clear();
+        self.column_menu = None;
         self.filtered = None;
         self.sort = None;
         self.order = None;
@@ -190,7 +232,140 @@ impl ResultsTable {
             .col_movable(false)
     }
 
-    fn sort_by(&mut self, column_index: usize, sort: ColumnSort) {
+    pub fn column_filters(&self) -> &ColumnFilters {
+        &self.column_filters
+    }
+
+    pub fn column_filters_revision(&self) -> u64 {
+        self.column_filters_revision
+    }
+
+    pub fn set_column_filter(&mut self, column: usize, filter: Option<ColumnFilter>) {
+        match filter {
+            Some(filter) => self.column_filters.insert(column, filter),
+            None => self.column_filters.remove(&column),
+        };
+        self.column_filters_revision += 1;
+    }
+
+    pub fn clear_column_filters(&mut self) {
+        self.column_filters.clear();
+        self.column_filters_revision += 1;
+    }
+
+    pub fn close_column_menu(&mut self) {
+        self.column_menu = None;
+    }
+
+    fn open_column_menu(
+        &mut self,
+        column: usize,
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+        let table = cx.weak_entity();
+        let sort = self.column_sort(column);
+        let filter = self.column_filters.get(&column).cloned();
+        let result = self.result.clone();
+        self.column_menu =
+            Some(cx.new(|cx| ColumnMenu::new(table, column, sort, filter, result, window, cx)));
+    }
+
+    fn column_sort(&self, column: usize) -> Option<ColumnSort> {
+        self.sort
+            .filter(|(sorted, _)| *sorted == column)
+            .map(|(_, sort)| sort)
+    }
+
+    fn render_column_header(
+        &self,
+        column_index: usize,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement + use<> {
+        let column = self.columns.get(column_index + 1);
+        let menu = self
+            .column_menu
+            .clone()
+            .filter(|menu| menu.read(cx).column() == column_index);
+        let align_right = column.is_some_and(|column| column.align == TextAlign::Right);
+        let name = column.map(|column| column.name.clone()).unwrap_or_default();
+        let selected = self.cells.is_some_and(|range| {
+            range.columns().contains(&column_index) && self.covers_every_row(range)
+        });
+        let button = ColumnMenuButton {
+            sort: self.column_sort(column_index),
+            filtered: self.column_filters.contains_key(&column_index),
+            open: menu.is_some(),
+        };
+        let table = cx.weak_entity();
+        let menu_button = Popover::new(("column-menu", column_index))
+            .p_2()
+            .when_some(menu.as_ref(), |popover, menu| {
+                popover.track_focus(&menu.read(cx).search_focus(cx))
+            })
+            .open(menu.is_some())
+            .on_open_change(move |open, window, cx| {
+                let changed = table.update(cx, |table, cx| {
+                    if *open {
+                        table
+                            .delegate_mut()
+                            .open_column_menu(column_index, window, cx);
+                    } else if table
+                        .delegate()
+                        .column_menu
+                        .as_ref()
+                        .is_some_and(|menu| menu.read(cx).column() == column_index)
+                    {
+                        // A click on another header opens its menu before this one closes.
+                        table.delegate_mut().close_column_menu();
+                    }
+                    cx.notify();
+                });
+                if let Err(error) = changed {
+                    tracing::debug!(%error, "grid closed before its column menu");
+                }
+            })
+            .trigger(button)
+            .content(move |_, _, _| div().children(menu.clone()))
+            .into_any_element();
+        let name = div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .child(name)
+            .into_any_element();
+        // On the left of a right-aligned name, so the name stays over its numbers.
+        let (first, last) = if align_right {
+            (menu_button, name)
+        } else {
+            (name, menu_button)
+        };
+        // The header spreads over its cell's padding so the whole cell takes the click.
+        h_flex()
+            .group(COLUMN_HEADER_GROUP)
+            .flex_1()
+            .min_w_0()
+            .mx(px(-CELL_PADDING_X))
+            .my(px(-CELL_PADDING_Y))
+            .px(px(CELL_PADDING_X))
+            .h(px(HEADER_HEIGHT))
+            .gap_1()
+            .hover(|header| header.bg(cx.theme().list_hover))
+            .when(selected, |header| header.bg(cx.theme().selection))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |table, event: &MouseDownEvent, window, cx| {
+                    let extend = event.modifiers.shift;
+                    table.delegate_mut().press_column(column_index, extend);
+                    table.focus_handle(cx).focus(window, cx);
+                    cx.notify();
+                }),
+            )
+            .child(first)
+            .child(last)
+    }
+
+    pub fn sort_by(&mut self, column_index: usize, sort: ColumnSort) {
         self.sort = Some((column_index, sort));
         self.order = shown_order(&self.result, self.filtered.as_ref(), self.sort);
         self.clear_selected();
@@ -266,14 +441,44 @@ impl ResultsTable {
         changed
     }
 
-    /// The selection, unless it is a single cell, which has nothing to add up.
+    /// The selection, unless it is a single cell with nothing to add up.
     pub fn selected_cells(&self) -> Option<SelectedCells> {
-        let range = self.cells.filter(|range| range.anchor != range.focus)?;
+        let range = self.cells?;
+        let columns = range.columns();
+        let whole_column = (columns.len() == 1 && self.covers_every_row(range))
+            .then(|| self.result.columns.get(columns.start))
+            .flatten()
+            .map(|column| column.name.clone().into());
+        if range.anchor == range.focus && whole_column.is_none() {
+            return None;
+        }
         Some(SelectedCells {
             range,
+            whole_column,
             result: self.result.clone(),
             order: self.order.clone(),
         })
+    }
+
+    fn covers_every_row(&self, range: CellRange) -> bool {
+        let rows = range.rows();
+        *rows.start() == 0 && rows.end() + 1 == self.shown_count()
+    }
+
+    /// A press on a column's name selects the column, or with Shift every column from the anchor.
+    fn press_column(&mut self, column: usize, extend: bool) {
+        let Some(last_row) = self.shown_count().checked_sub(1) else {
+            return;
+        };
+        let anchor_column = match self.cells {
+            Some(range) if extend => range.anchor.1,
+            Some(_) | None => column,
+        };
+        self.cells = Some(CellRange {
+            anchor: (0, anchor_column),
+            focus: (last_row, column),
+        });
+        self.dragging = false;
     }
 
     /// The selected cells as tab-separated text, rows in the order the grid shows them.
@@ -322,11 +527,8 @@ impl TableDelegate for ResultsTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        if column_index != 0 {
-            return div()
-                .w_full()
-                .child(self.column(column_index, cx).name)
-                .into_any_element();
+        if let Some(column) = data_column(column_index) {
+            return self.render_column_header(column, cx).into_any_element();
         }
         // The empty corner spreads over its padding so the whole square takes the click.
         div()
@@ -449,19 +651,6 @@ impl TableDelegate for ResultsTable {
         self.value(row_index, column_index)
             .map(ToString::to_string)
             .unwrap_or_default()
-    }
-
-    fn perform_sort(
-        &mut self,
-        column_index: usize,
-        sort: ColumnSort,
-        _: &mut Window,
-        cx: &mut Context<TableState<Self>>,
-    ) {
-        if let Some(column_index) = data_column(column_index) {
-            self.sort_by(column_index, sort);
-        }
-        cx.notify();
     }
 
     fn context_menu(
@@ -612,199 +801,23 @@ fn shown_order(
     Some(Arc::new(order))
 }
 
-/// Rows with a value whose text contains `needle`, which must be lowercase.
-pub fn matching_rows(result: &ResultSet, needle: &str) -> Vec<usize> {
+/// Rows the column filters keep that contain `needle`, which must be lowercase.
+pub fn matching_rows(result: &ResultSet, needle: &str, filters: &ColumnFilters) -> Vec<usize> {
     result
         .rows
         .iter()
         .enumerate()
         .filter(|(_, row)| {
-            row.iter()
-                .any(|value| value.to_string().to_lowercase().contains(needle))
+            let kept = filters
+                .iter()
+                .all(|(column, filter)| row.get(*column).is_some_and(|value| filter.keeps(value)));
+            kept && (needle.is_empty()
+                || row
+                    .iter()
+                    .any(|value| value.to_string().to_lowercase().contains(needle)))
         })
         .map(|(index, _)| index)
         .collect()
-}
-
-/// "Count 3 · Sum 1,234.50 · Avg 411.5" for the selected cells. NULLs are not
-/// counted, and the sum and average cover only the numbers.
-pub fn summarize(cells: &SelectedCells) -> Option<String> {
-    let mut count = 0_usize;
-    let mut numbers = 0_usize;
-    let mut sum = Sum::default();
-    for grid_row in cells.range.rows() {
-        let source_row = cells
-            .order
-            .as_ref()
-            .map_or(Some(grid_row), |order| order.get(grid_row).copied());
-        let row = source_row.and_then(|row| cells.result.rows.get(row))?;
-        for value in cells.range.columns().filter_map(|column| row.get(column)) {
-            if *value == Value::Null {
-                continue;
-            }
-            count += 1;
-            numbers += usize::from(sum.add(value));
-        }
-    }
-    let count = format!("Count {}", group_digits(&count.to_string()));
-    if numbers == 0 {
-        return Some(count);
-    }
-    #[expect(clippy::cast_precision_loss, reason = "the average is shown rounded")]
-    let average = sum.as_f64() / numbers as f64;
-    Some(format!(
-        "{count} · Sum {} · Avg {}",
-        group_digits(&sum.to_string()),
-        group_digits(&rounded(average))
-    ))
-}
-
-/// A running sum, exact for integers and decimals until it meets a float or overflows.
-#[derive(Debug, Clone, Copy)]
-enum Sum {
-    /// `units` × 10^-`scale`.
-    Exact {
-        units: i128,
-        scale: u32,
-    },
-    Float(f64),
-}
-
-impl Default for Sum {
-    fn default() -> Self {
-        Self::Exact { units: 0, scale: 0 }
-    }
-}
-
-impl Sum {
-    /// False when `value` is not a number.
-    fn add(&mut self, value: &Value) -> bool {
-        let added = match value {
-            Value::Int(number) => Self::Exact {
-                units: i128::from(*number),
-                scale: 0,
-            },
-            Value::Float(number) => Self::Float(*number),
-            Value::Decimal(text) => match parse_decimal(text) {
-                Some((units, scale)) => Self::Exact { units, scale },
-                None => match text.parse() {
-                    Ok(number) => Self::Float(number),
-                    Err(_) => return false,
-                },
-            },
-            Value::Null
-            | Value::Bool(_)
-            | Value::Text(_)
-            | Value::Bytes(_)
-            | Value::Date(_)
-            | Value::Time(_)
-            | Value::Timestamp(_) => return false,
-        };
-        *self = self
-            .exact_sum(added)
-            .unwrap_or_else(|| Self::Float(self.as_f64() + added.as_f64()));
-        true
-    }
-
-    fn exact_sum(self, other: Self) -> Option<Self> {
-        let (
-            Self::Exact { units, scale },
-            Self::Exact {
-                units: other_units,
-                scale: other_scale,
-            },
-        ) = (self, other)
-        else {
-            return None;
-        };
-        let common = scale.max(other_scale);
-        let at_common = |units: i128, scale: u32| {
-            10_i128
-                .checked_pow(common - scale)
-                .and_then(|factor| units.checked_mul(factor))
-        };
-        let units = at_common(units, scale)?.checked_add(at_common(other_units, other_scale)?)?;
-        Some(Self::Exact {
-            units,
-            scale: common,
-        })
-    }
-
-    #[expect(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_wrap,
-        reason = "only for averages and sums that are no longer exact"
-    )]
-    fn as_f64(self) -> f64 {
-        match self {
-            Self::Exact { units, scale } => units as f64 / 10_f64.powi(scale as i32),
-            Self::Float(number) => number,
-        }
-    }
-}
-
-impl std::fmt::Display for Sum {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match *self {
-            Self::Exact { units, scale: 0 } => write!(formatter, "{units}"),
-            Self::Exact { units, scale } => {
-                let sign = if units < 0 { "-" } else { "" };
-                let width = scale as usize + 1;
-                let digits = format!("{:0>width$}", units.unsigned_abs());
-                let (whole, fraction) = digits.split_at(digits.len() - scale as usize);
-                write!(formatter, "{sign}{whole}.{fraction}")
-            }
-            Self::Float(number) => formatter.write_str(&rounded(number)),
-        }
-    }
-}
-
-/// The digits of a plain decimal as an integer, and how many follow the point.
-fn parse_decimal(text: &str) -> Option<(i128, u32)> {
-    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
-    let units = format!("{whole}{fraction}").parse().ok()?;
-    Some((units, u32::try_from(fraction.len()).ok()?))
-}
-
-/// Up to four decimals, or scientific notation when that would hide the value.
-fn rounded(number: f64) -> String {
-    let magnitude = number.abs();
-    if number != 0. && number.is_finite() && !(1e-4..1e15).contains(&magnitude) {
-        return format!("{number:.4e}");
-    }
-    let text = format!("{number:.4}");
-    if text.contains('.') {
-        text.trim_end_matches('0').trim_end_matches('.').to_owned()
-    } else {
-        text
-    }
-}
-
-/// "1234567.5" as "1,234,567.5"; text that is not a plain number is unchanged.
-pub fn group_digits(number: &str) -> String {
-    let (sign, unsigned) = match number.strip_prefix('-') {
-        Some(unsigned) => ("-", unsigned),
-        None => ("", number),
-    };
-    let (whole, fraction) = match unsigned.split_once('.') {
-        Some((whole, fraction)) => (whole, Some(fraction)),
-        None => (unsigned, None),
-    };
-    if !whole.bytes().all(|byte| byte.is_ascii_digit()) {
-        return number.to_owned();
-    }
-    let mut grouped = sign.to_owned();
-    for (index, digit) in whole.chars().enumerate() {
-        if index > 0 && (whole.len() - index).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(digit);
-    }
-    if let Some(fraction) = fraction {
-        grouped.push('.');
-        grouped.push_str(fraction);
-    }
-    grouped
 }
 
 /// A value as it is copied: all of it, and nothing for NULL.
@@ -842,7 +855,7 @@ fn row_fields(result: &ResultSet, row: usize) -> Arc<Vec<(SharedString, SharedSt
 const MAX_CELL_CHARACTERS: usize = 500;
 
 /// Grid cells are one line high; newlines in text values would be clipped.
-fn single_line(text: &str) -> SharedString {
+pub fn single_line(text: &str) -> SharedString {
     let shown = match text.char_indices().nth(MAX_CELL_CHARACTERS) {
         Some((end, _)) => text.get(..end).unwrap_or(text),
         None => text,
@@ -861,6 +874,7 @@ fn single_line(text: &str) -> SharedString {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cell_stats::{SelectionStats, summarize};
 
     #[test]
     fn cells_show_one_short_line() {
@@ -980,8 +994,12 @@ mod tests {
                 vec![Value::Int(234), Value::Null],
             ],
         )));
-        let summary =
-            |table: &ResultsTable| table.selected_cells().and_then(|cells| summarize(&cells));
+        let summary = |table: &ResultsTable| {
+            table.selected_cells().map(|cells| match summarize(&cells) {
+                SelectionStats::Cells(text) => text.to_string(),
+                SelectionStats::Column(stats) => stats.title.to_string(),
+            })
+        };
         assert_eq!(summary(&table), None);
         table.press_cell(0, 0, false);
         assert_eq!(summary(&table), None);
@@ -990,7 +1008,7 @@ mod tests {
             summary(&table).unwrap(),
             "Count 4 · Sum 1,233.80 · Avg 411.2667"
         );
-        table.press_cell(0, 1, false);
+        table.press_cell(1, 1, false);
         table.drag_to(2, 1, true);
         assert_eq!(summary(&table).unwrap(), "Count 1");
         // Sorted rows are read through the grid's order.
@@ -998,35 +1016,8 @@ mod tests {
         table.press_cell(0, 0, false);
         table.drag_to(1, 0, true);
         assert_eq!(summary(&table).unwrap(), "Count 2 · Sum 233.7 · Avg 116.85");
-    }
-
-    #[test]
-    fn sums_stay_exact_until_a_float_or_an_overflow() {
-        let sum = |values: &[Value]| {
-            let mut sum = Sum::default();
-            for value in values {
-                assert!(sum.add(value));
-            }
-            sum.to_string()
-        };
-        let decimal = |text: &str| Value::Decimal(text.to_owned());
-        assert_eq!(sum(&[decimal("0.1"), decimal("0.2")]), "0.3");
-        assert_eq!(sum(&[decimal("-0.05"), decimal("0.01")]), "-0.04");
-        assert_eq!(
-            sum(&[Value::Int(i64::MAX), Value::Int(1)]),
-            "9223372036854775808"
-        );
-        assert_eq!(sum(&[Value::Int(1), Value::Float(0.5)]), "1.5");
-        let huge = "9".repeat(38);
-        assert_eq!(
-            sum(&[decimal(&huge), decimal(&huge), decimal("0.01")]),
-            "2.0000e38"
-        );
-        assert!(!Sum::default().add(&Value::Text("7".to_owned())));
-        assert_eq!(rounded(0.000_012), "1.2000e-5");
-        assert_eq!(group_digits("-1234567.1234"), "-1,234,567.1234");
-        assert_eq!(group_digits("NaN"), "NaN");
-        assert_eq!(group_digits("2.0000e38"), "2.0000e38");
+        table.press_column(0, false);
+        assert_eq!(summary(&table).unwrap(), "amount");
     }
 
     #[test]
@@ -1051,9 +1042,16 @@ mod tests {
         assert_eq!(order(None, ColumnSort::Ascending), Some(vec![1, 2, 0, 3]));
         assert_eq!(order(None, ColumnSort::Descending), Some(vec![0, 3, 2, 1]));
         // A filter narrows the rows before they are sorted.
-        let threes = matching_rows(&result, "3");
+        let no_filters = ColumnFilters::new();
+        let threes = matching_rows(&result, "3", &no_filters);
         assert_eq!(threes, vec![0, 3]);
-        assert_eq!(matching_rows(&result, "null"), vec![1]);
+        assert_eq!(matching_rows(&result, "null", &no_filters), vec![1]);
+        let without_nulls = ColumnFilters::from([(
+            0,
+            ColumnFilter::Except(std::collections::HashSet::from([(&Value::Null).into()])),
+        )]);
+        assert_eq!(matching_rows(&result, "", &without_nulls), vec![0, 2, 3]);
+        assert_eq!(matching_rows(&result, "1", &without_nulls), vec![2]);
         assert_eq!(
             order(Some(vec![1, 2, 3]), ColumnSort::Descending),
             Some(vec![3, 2, 1])

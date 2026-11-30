@@ -15,17 +15,16 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Action, Anchor, AnyElement, AsyncApp, ClipboardItem, Context, InteractiveElement as _,
-    IntoElement, ParentElement as _, Styled as _, WeakEntity, Window, div,
+    Action, Anchor, AnyElement, AsyncApp, ClipboardItem, Context, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use sql_db::{Headers, QueryOutput, ResultSet};
 
 use super::{CancelQuery, ExportCsv, ExportJson, QueryState, QueryTab};
 use crate::KEY_CONTEXT;
-use crate::results_table::{
-    CopiedRows, CopySelection, CopySelectionWithHeaders, group_digits, matching_rows, summarize,
-};
+use crate::cell_stats::{SelectionStats, group_digits, summarize};
+use crate::results_table::{CopiedRows, CopySelection, CopySelectionWithHeaders, matching_rows};
 
 /// Wait after the last key before the grid is filtered.
 const FILTER_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
@@ -86,7 +85,8 @@ impl QueryTab {
             self.filter_task = None;
             return;
         };
-        if needle.is_empty() {
+        let filters = self.results.read(cx).delegate().column_filters().clone();
+        if needle.is_empty() && filters.is_empty() {
             self.filter_task = None;
             self.apply_filter(None, cx);
             return;
@@ -97,7 +97,7 @@ impl QueryTab {
                 .background_executor()
                 .spawn({
                     let result = result.clone();
-                    async move { matching_rows(&result, &needle) }
+                    async move { matching_rows(&result, &needle, &filters) }
                 })
                 .await;
             let applied = this.update(cx, |this, cx| {
@@ -116,24 +116,34 @@ impl QueryTab {
         }));
     }
 
+    /// Filters again when a header menu changed what its column keeps.
+    pub(super) fn on_grid_changed(&mut self, cx: &mut Context<Self>) {
+        let revision = self.results.read(cx).delegate().column_filters_revision();
+        if revision != self.seen_column_filters {
+            self.seen_column_filters = revision;
+            self.schedule_filter(cx);
+        }
+        self.summarize_selection(cx);
+    }
+
     /// Adds up the selected cells off the UI thread; does nothing while the selection is unchanged.
-    pub(super) fn summarize_selection(&mut self, cx: &mut Context<Self>) {
+    fn summarize_selection(&mut self, cx: &mut Context<Self>) {
         let selected = self.results.read(cx).delegate().selected_cells();
         let range = selected.as_ref().map(|cells| cells.range);
         if range == self.summarized {
             return;
         }
         self.summarized = range;
-        self.selection_summary = None;
+        self.selection_stats = None;
         self.summary_task = selected.map(|cells| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(SUMMARY_DELAY).await;
-                let summary = cx
+                let stats = cx
                     .background_executor()
                     .spawn(async move { summarize(&cells) })
                     .await;
                 let shown = this.update(cx, |this, cx| {
-                    this.selection_summary = summary.map(Into::into);
+                    this.selection_stats = Some(stats);
                     cx.notify();
                 });
                 if let Err(error) = shown {
@@ -327,6 +337,7 @@ impl QueryTab {
             .as_ref()
             .filter(|result| !result.columns.is_empty())?;
         // Results shown without a query, such as an Iceberg preview, have nothing to run again.
+        let column_filters = self.results.read(cx).delegate().column_filters().len();
         let can_rerun = result.truncated && self.last_run.is_some();
         Some(
             h_flex()
@@ -339,18 +350,44 @@ impl QueryTab {
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(
-                    div()
-                        .w(px(220.))
+                    h_flex()
                         .flex_none()
-                        .child(Input::new(&self.filter_input).xsmall()),
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(220.))
+                                .child(Input::new(&self.filter_input).xsmall()),
+                        )
+                        .children((column_filters > 0).then(|| {
+                            Button::new("clear-column-filters")
+                                .ghost()
+                                .xsmall()
+                                .label(if column_filters == 1 {
+                                    "Clear column filter".to_owned()
+                                } else {
+                                    format!("Clear {column_filters} column filters")
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.results.update(cx, |table, cx| {
+                                        table.delegate_mut().clear_column_filters();
+                                        cx.notify();
+                                    });
+                                }))
+                        })),
                 )
                 .child(
                     h_flex()
                         .min_w_0()
                         .gap_3()
-                        .children(self.selection_summary.clone().map(|summary| {
-                            div().text_color(cx.theme().foreground).child(summary)
-                        }))
+                        .children(match &self.selection_stats {
+                            Some(SelectionStats::Cells(summary)) => Some(
+                                div()
+                                    .flex_none()
+                                    .text_color(cx.theme().foreground)
+                                    .child(summary.clone()),
+                            ),
+                            Some(SelectionStats::Column(_)) | None => None,
+                        })
                         .children(result.truncated.then(|| {
                             div().truncate().child(
                                 "First rows only: the row limit or the 1 GB result budget was reached",
@@ -366,6 +403,42 @@ impl QueryTab {
                                     this.rerun_without_limit(window, cx);
                                 }))
                         })),
+                ),
+        )
+    }
+
+    /// The selected column's statistics, between the grid and its footer.
+    fn render_column_stats(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let stats = match &self.selection_stats {
+            Some(SelectionStats::Column(stats)) => stats,
+            Some(SelectionStats::Cells(_)) | None => return None,
+        };
+        let muted = cx.theme().muted_foreground;
+        Some(
+            h_flex()
+                .flex_wrap()
+                .gap_x_4()
+                .gap_y_1()
+                .px_2()
+                .py_1()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .text_xs()
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(stats.title.clone()),
+                )
+                .children(stats.entries.iter().map(|(label, value)| {
+                    h_flex()
+                        .gap_1()
+                        .child(div().text_color(muted).child(*label))
+                        .child(value.clone())
+                }))
+                .children(
+                    stats
+                        .truncated
+                        .then(|| div().text_color(muted).child("loaded rows only")),
                 ),
         )
     }
@@ -468,6 +541,7 @@ impl QueryTab {
                         )
                         .child(DataTable::new(&self.results).stripe(true).bordered(false)),
                 )
+                .children(self.render_column_stats(cx))
                 .children(self.render_results_footer(cx))
                 .into_any_element(),
         }
