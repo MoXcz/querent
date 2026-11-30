@@ -9,10 +9,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::{Theme, ThemeConfig, ThemeSet};
-use gpui_kit::{Action, App, Global, SharedString};
+use gpui_kit::{Action, App, Global, SharedString, px};
 use notify::Watcher as _;
 
-use crate::settings;
+use crate::settings::{self, InterfaceSize};
 
 pub const DEFAULT_THEME: &str = "Solitude";
 const BUILT_IN_THEMES: [(&str, &str); 3] = [
@@ -27,6 +27,15 @@ const RELOAD_DEBOUNCE: Duration = Duration::from_millis(200);
 #[derive(Action, Clone, PartialEq)]
 #[action(namespace = querent, no_json)]
 pub struct SelectTheme(pub SharedString);
+
+/// Apply the interface size and remember it.
+#[derive(Action, Clone, PartialEq)]
+#[action(namespace = querent, no_json)]
+pub struct SelectInterfaceSize(pub InterfaceSize);
+
+/// gpui-kit's sizes for a theme that names none.
+pub const BASE_FONT_SIZE: f32 = 16.;
+const BASE_MONO_FONT_SIZE: f32 = 13.;
 
 struct ThemeCatalog {
     configs: BTreeMap<SharedString, Rc<ThemeConfig>>,
@@ -60,6 +69,12 @@ pub fn init(cx: &mut App) {
     });
     apply(&selected, cx);
     cx.on_action(|action: &SelectTheme, cx| select(&action.0, cx));
+    cx.on_action(|action: &SelectInterfaceSize, cx| select_interface_size(action.0, cx));
+}
+
+pub fn select_interface_size(size: InterfaceSize, cx: &mut App) {
+    settings::update(cx, |settings| settings.interface_size = size);
+    apply(&selected(cx), cx);
 }
 
 pub fn names(cx: &App) -> Vec<SharedString> {
@@ -87,8 +102,13 @@ fn apply(name: &SharedString, cx: &mut App) {
     let Some(config) = cx.global::<ThemeCatalog>().configs.get(name).cloned() else {
         return;
     };
+    let scale = settings::get(cx).interface_size.scale();
     Theme::update(cx, |theme| {
         theme.apply_config(&config);
+        // Whole pixels: text at a fractional size renders blurry.
+        let scaled = |size: f32| px((size * scale).round());
+        theme.font_size = scaled(config.font_size.unwrap_or(BASE_FONT_SIZE));
+        theme.mono_font_size = scaled(config.mono_font_size.unwrap_or(BASE_MONO_FONT_SIZE));
         // gpui-kit caps the selection at 30% opacity, too faint on dark themes; a
         // theme that writes its alpha out (`#rrggbbaa`) gets that alpha.
         if let Some(alpha) = config.colors.selection.as_deref().and_then(written_alpha) {

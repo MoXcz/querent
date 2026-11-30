@@ -24,6 +24,7 @@ const SETTINGS_FILE: &str = "settings.toml";
 pub struct Settings {
     /// Name of the theme to apply; `None` means the built-in default.
     pub theme: Option<String>,
+    pub interface_size: InterfaceSize,
     pub vim_mode: bool,
     /// Object explorer shows schema folders, or `schema.name` in one list.
     pub explorer_group_by_schema: bool,
@@ -44,10 +45,45 @@ pub struct Settings {
     pub check_for_updates: bool,
 }
 
+/// Scales text, icons and controls together.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterfaceSize {
+    Small,
+    #[default]
+    Default,
+    Large,
+    ExtraLarge,
+}
+
+impl InterfaceSize {
+    pub const ALL: [Self; 4] = [Self::Small, Self::Default, Self::Large, Self::ExtraLarge];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Small => "Small",
+            Self::Default => "Default",
+            Self::Large => "Large",
+            Self::ExtraLarge => "Extra large",
+        }
+    }
+
+    /// Relative to the theme's own font size.
+    pub fn scale(self) -> f32 {
+        match self {
+            Self::Small => 0.875,
+            Self::Default => 1.,
+            Self::Large => 1.125,
+            Self::ExtraLarge => 1.25,
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: None,
+            interface_size: InterfaceSize::default(),
             vim_mode: true,
             explorer_group_by_schema: true,
             files_show_all: false,
@@ -230,6 +266,7 @@ mod tests {
     fn round_trips_through_toml() {
         let settings = Settings {
             theme: Some("Solitude".to_owned()),
+            interface_size: InterfaceSize::Large,
             vim_mode: false,
             explorer_group_by_schema: false,
             files_show_all: true,

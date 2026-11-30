@@ -41,6 +41,7 @@ Fabric object names are case-sensitive: `INFORMATION_SCHEMA.TABLES`, not `inform
 | `Ctrl+C` in the results grid | Copy the selected cells, ready to paste into Excel or Sheets |
 | `Ctrl+Shift+E` | Export the result as CSV |
 | `Ctrl+Shift+F` | Format the selection, or the whole tab |
+| `Ctrl+Shift+B` | Show or hide the sidebar |
 | `Ctrl+Shift+P` | Command palette: every command, theme and setting by name |
 | `Ctrl+,` | Settings |
 | `Ctrl+Shift+H` | Query history for the current connection |

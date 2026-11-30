@@ -43,7 +43,7 @@ use crate::query_tab::{
 use crate::results_table::{CopySelection, CopySelectionWithHeaders};
 use crate::workspace::{
     CloseTab, FindInFolders, NewTab, NextTab, OpenFile, OpenFolder, PreviousTab, ReopenClosedTab,
-    ShowHistory, WORKSPACE_CONTEXT, Workspace,
+    ShowHistory, ToggleSidebar, WORKSPACE_CONTEXT, Workspace,
 };
 
 const KEY_CONTEXT: &str = "SqlEditor";
@@ -93,7 +93,10 @@ fn main() -> anyhow::Result<()> {
 }
 
 // Icons beyond gpui-kit's default set, embedded one by one.
-gpui_kit::assets::icon_assets!(ExtraIcons, [CircleStop, Download]);
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [CircleStop, DatabaseZap, Download, WandSparkles]
+);
 
 struct AppAssets;
 
@@ -130,6 +133,11 @@ fn bind_keys(cx: &mut App) {
         ("cmd-shift-p", "cmd-,", "cmd-shift-h")
     } else {
         ("ctrl-shift-p", "ctrl-,", "ctrl-shift-h")
+    };
+    let toggle_sidebar = if cfg!(target_os = "macos") {
+        "cmd-b"
+    } else {
+        "ctrl-shift-b"
     };
     let (run, run_all, new_tab, close_tab, format) = if cfg!(target_os = "macos") {
         (
@@ -168,6 +176,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(reopen_tab, ReopenClosedTab, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(open_folder, OpenFolder, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(find_in_folders, FindInFolders, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(toggle_sidebar, ToggleSidebar, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(new_tab, NewTab, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(palette, OpenCommandPalette, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(open_settings, OpenSettings, Some(WORKSPACE_CONTEXT)),

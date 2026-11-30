@@ -11,6 +11,8 @@ use std::sync::Arc;
 
 use sql_db::{Headers, ResultSet, Value};
 
+use crate::themes::BASE_FONT_SIZE;
+
 /// "Copy all rows" is offered up to this many; beyond it, Export CSV is the tool.
 const MAX_COPIED_ROWS: usize = 100_000;
 /// And only while the rows are small enough to build as one string on the UI thread.
@@ -46,7 +48,7 @@ const HEADER_HEIGHT: f32 = 32.;
 
 /// A rectangle of grid cells, from the cell first pressed to the one the pointer is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CellRange {
+pub struct CellRange {
     /// `(grid row, column)`.
     anchor: (usize, usize),
     focus: (usize, usize),
@@ -64,6 +66,13 @@ impl CellRange {
     fn contains(&self, row: usize, column: usize) -> bool {
         self.rows().contains(&row) && self.columns().contains(&column)
     }
+}
+
+/// Selected cells with what it takes to read them away from the grid.
+pub struct SelectedCells {
+    pub range: CellRange,
+    result: Arc<ResultSet>,
+    order: Option<Arc<Vec<usize>>>,
 }
 
 /// The text a copy of the selected cells puts on the clipboard.
@@ -257,6 +266,16 @@ impl ResultsTable {
         changed
     }
 
+    /// The selection, unless it is a single cell, which has nothing to add up.
+    pub fn selected_cells(&self) -> Option<SelectedCells> {
+        let range = self.cells.filter(|range| range.anchor != range.focus)?;
+        Some(SelectedCells {
+            range,
+            result: self.result.clone(),
+            order: self.order.clone(),
+        })
+    }
+
     /// The selected cells as tab-separated text, rows in the order the grid shows them.
     pub fn copy_selected(&self, headers: Headers) -> CopiedRows {
         let Some(range) = self.cells else {
@@ -287,11 +306,14 @@ impl TableDelegate for ResultsTable {
         self.shown_count()
     }
 
-    fn column(&self, column_index: usize, _: &App) -> Column {
-        self.columns
-            .get(column_index)
-            .cloned()
-            .unwrap_or_else(|| Column::new("missing", ""))
+    fn column(&self, column_index: usize, cx: &App) -> Column {
+        let Some(mut column) = self.columns.get(column_index).cloned() else {
+            return Column::new("missing", "");
+        };
+        if data_column(column_index).is_some() {
+            column.width *= cx.theme().font_size / px(BASE_FONT_SIZE);
+        }
+        column
     }
 
     fn render_th(
@@ -604,6 +626,187 @@ pub fn matching_rows(result: &ResultSet, needle: &str) -> Vec<usize> {
         .collect()
 }
 
+/// "Count 3 · Sum 1,234.50 · Avg 411.5" for the selected cells. NULLs are not
+/// counted, and the sum and average cover only the numbers.
+pub fn summarize(cells: &SelectedCells) -> Option<String> {
+    let mut count = 0_usize;
+    let mut numbers = 0_usize;
+    let mut sum = Sum::default();
+    for grid_row in cells.range.rows() {
+        let source_row = cells
+            .order
+            .as_ref()
+            .map_or(Some(grid_row), |order| order.get(grid_row).copied());
+        let row = source_row.and_then(|row| cells.result.rows.get(row))?;
+        for value in cells.range.columns().filter_map(|column| row.get(column)) {
+            if *value == Value::Null {
+                continue;
+            }
+            count += 1;
+            numbers += usize::from(sum.add(value));
+        }
+    }
+    let count = format!("Count {}", group_digits(&count.to_string()));
+    if numbers == 0 {
+        return Some(count);
+    }
+    #[expect(clippy::cast_precision_loss, reason = "the average is shown rounded")]
+    let average = sum.as_f64() / numbers as f64;
+    Some(format!(
+        "{count} · Sum {} · Avg {}",
+        group_digits(&sum.to_string()),
+        group_digits(&rounded(average))
+    ))
+}
+
+/// A running sum, exact for integers and decimals until it meets a float or overflows.
+#[derive(Debug, Clone, Copy)]
+enum Sum {
+    /// `units` × 10^-`scale`.
+    Exact {
+        units: i128,
+        scale: u32,
+    },
+    Float(f64),
+}
+
+impl Default for Sum {
+    fn default() -> Self {
+        Self::Exact { units: 0, scale: 0 }
+    }
+}
+
+impl Sum {
+    /// False when `value` is not a number.
+    fn add(&mut self, value: &Value) -> bool {
+        let added = match value {
+            Value::Int(number) => Self::Exact {
+                units: i128::from(*number),
+                scale: 0,
+            },
+            Value::Float(number) => Self::Float(*number),
+            Value::Decimal(text) => match parse_decimal(text) {
+                Some((units, scale)) => Self::Exact { units, scale },
+                None => match text.parse() {
+                    Ok(number) => Self::Float(number),
+                    Err(_) => return false,
+                },
+            },
+            Value::Null
+            | Value::Bool(_)
+            | Value::Text(_)
+            | Value::Bytes(_)
+            | Value::Date(_)
+            | Value::Time(_)
+            | Value::Timestamp(_) => return false,
+        };
+        *self = self
+            .exact_sum(added)
+            .unwrap_or_else(|| Self::Float(self.as_f64() + added.as_f64()));
+        true
+    }
+
+    fn exact_sum(self, other: Self) -> Option<Self> {
+        let (
+            Self::Exact { units, scale },
+            Self::Exact {
+                units: other_units,
+                scale: other_scale,
+            },
+        ) = (self, other)
+        else {
+            return None;
+        };
+        let common = scale.max(other_scale);
+        let at_common = |units: i128, scale: u32| {
+            10_i128
+                .checked_pow(common - scale)
+                .and_then(|factor| units.checked_mul(factor))
+        };
+        let units = at_common(units, scale)?.checked_add(at_common(other_units, other_scale)?)?;
+        Some(Self::Exact {
+            units,
+            scale: common,
+        })
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_wrap,
+        reason = "only for averages and sums that are no longer exact"
+    )]
+    fn as_f64(self) -> f64 {
+        match self {
+            Self::Exact { units, scale } => units as f64 / 10_f64.powi(scale as i32),
+            Self::Float(number) => number,
+        }
+    }
+}
+
+impl std::fmt::Display for Sum {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Exact { units, scale: 0 } => write!(formatter, "{units}"),
+            Self::Exact { units, scale } => {
+                let sign = if units < 0 { "-" } else { "" };
+                let width = scale as usize + 1;
+                let digits = format!("{:0>width$}", units.unsigned_abs());
+                let (whole, fraction) = digits.split_at(digits.len() - scale as usize);
+                write!(formatter, "{sign}{whole}.{fraction}")
+            }
+            Self::Float(number) => formatter.write_str(&rounded(number)),
+        }
+    }
+}
+
+/// The digits of a plain decimal as an integer, and how many follow the point.
+fn parse_decimal(text: &str) -> Option<(i128, u32)> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let units = format!("{whole}{fraction}").parse().ok()?;
+    Some((units, u32::try_from(fraction.len()).ok()?))
+}
+
+/// Up to four decimals, or scientific notation when that would hide the value.
+fn rounded(number: f64) -> String {
+    let magnitude = number.abs();
+    if number != 0. && number.is_finite() && !(1e-4..1e15).contains(&magnitude) {
+        return format!("{number:.4e}");
+    }
+    let text = format!("{number:.4}");
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        text
+    }
+}
+
+/// "1234567.5" as "1,234,567.5"; text that is not a plain number is unchanged.
+pub fn group_digits(number: &str) -> String {
+    let (sign, unsigned) = match number.strip_prefix('-') {
+        Some(unsigned) => ("-", unsigned),
+        None => ("", number),
+    };
+    let (whole, fraction) = match unsigned.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (unsigned, None),
+    };
+    if !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+        return number.to_owned();
+    }
+    let mut grouped = sign.to_owned();
+    for (index, digit) in whole.chars().enumerate() {
+        if index > 0 && (whole.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    if let Some(fraction) = fraction {
+        grouped.push('.');
+        grouped.push_str(fraction);
+    }
+    grouped
+}
+
 /// A value as it is copied: all of it, and nothing for NULL.
 fn whole_value(result: &ResultSet, row: usize, column: usize) -> String {
     match result.rows.get(row).and_then(|row| row.get(column)) {
@@ -757,6 +960,73 @@ mod tests {
             table.copy_selected(Headers::Omit),
             CopiedRows::Text("3\t\"c\td\"\n2\t\n".to_owned())
         );
+    }
+
+    #[test]
+    fn sums_the_selected_cells() {
+        let column = |name: &str| sql_db::Column {
+            name: name.to_owned(),
+            type_name: "decimal".to_owned(),
+        };
+        let mut table = ResultsTable::default();
+        table.set_result(Arc::new(ResultSet::new(
+            vec![column("amount"), column("note")],
+            vec![
+                vec![Value::Decimal("1000.10".to_owned()), Value::Null],
+                vec![
+                    Value::Decimal("-0.3".to_owned()),
+                    Value::Text("5".to_owned()),
+                ],
+                vec![Value::Int(234), Value::Null],
+            ],
+        )));
+        let summary =
+            |table: &ResultsTable| table.selected_cells().and_then(|cells| summarize(&cells));
+        assert_eq!(summary(&table), None);
+        table.press_cell(0, 0, false);
+        assert_eq!(summary(&table), None);
+        table.select_all();
+        assert_eq!(
+            summary(&table).unwrap(),
+            "Count 4 · Sum 1,233.80 · Avg 411.2667"
+        );
+        table.press_cell(0, 1, false);
+        table.drag_to(2, 1, true);
+        assert_eq!(summary(&table).unwrap(), "Count 1");
+        // Sorted rows are read through the grid's order.
+        table.sort_by(0, ColumnSort::Ascending);
+        table.press_cell(0, 0, false);
+        table.drag_to(1, 0, true);
+        assert_eq!(summary(&table).unwrap(), "Count 2 · Sum 233.7 · Avg 116.85");
+    }
+
+    #[test]
+    fn sums_stay_exact_until_a_float_or_an_overflow() {
+        let sum = |values: &[Value]| {
+            let mut sum = Sum::default();
+            for value in values {
+                assert!(sum.add(value));
+            }
+            sum.to_string()
+        };
+        let decimal = |text: &str| Value::Decimal(text.to_owned());
+        assert_eq!(sum(&[decimal("0.1"), decimal("0.2")]), "0.3");
+        assert_eq!(sum(&[decimal("-0.05"), decimal("0.01")]), "-0.04");
+        assert_eq!(
+            sum(&[Value::Int(i64::MAX), Value::Int(1)]),
+            "9223372036854775808"
+        );
+        assert_eq!(sum(&[Value::Int(1), Value::Float(0.5)]), "1.5");
+        let huge = "9".repeat(38);
+        assert_eq!(
+            sum(&[decimal(&huge), decimal(&huge), decimal("0.01")]),
+            "2.0000e38"
+        );
+        assert!(!Sum::default().add(&Value::Text("7".to_owned())));
+        assert_eq!(rounded(0.000_012), "1.2000e-5");
+        assert_eq!(group_digits("-1234567.1234"), "-1,234,567.1234");
+        assert_eq!(group_digits("NaN"), "NaN");
+        assert_eq!(group_digits("2.0000e38"), "2.0000e38");
     }
 
     #[test]

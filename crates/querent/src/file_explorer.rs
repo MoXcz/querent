@@ -957,7 +957,7 @@ impl FileExplorer {
                 let base = h_flex()
                     .id(("file-row", index))
                     .w_full()
-                    .h(px(24.))
+                    .h_6()
                     .pl(indent + px(4.))
                     .pr_1()
                     .gap_1()

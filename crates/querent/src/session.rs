@@ -20,6 +20,8 @@ pub struct Session {
     pub folders: Vec<SavedFolder>,
     #[serde(default)]
     pub sidebar: SidebarView,
+    #[serde(default)]
+    pub sidebar_visibility: SidebarVisibility,
     /// The Querent version that wrote the session; a newer one shows its release notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_version: Option<String>,
@@ -48,6 +50,14 @@ pub enum SidebarView {
     Iceberg,
     #[default]
     Database,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarVisibility {
+    #[default]
+    Shown,
+    Hidden,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +165,7 @@ mod tests {
                 database: "analytics".to_owned(),
             }],
             sidebar: SidebarView::Iceberg,
+            sidebar_visibility: SidebarVisibility::Hidden,
             last_version: Some("0.3.0".to_owned()),
             dbt_databases: BTreeMap::from([(
                 PathBuf::from("/tmp/reports/dbt"),
@@ -176,6 +187,12 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Session>(older).unwrap().sidebar,
             SidebarView::Database
+        );
+        assert_eq!(
+            serde_json::from_str::<Session>(older)
+                .unwrap()
+                .sidebar_visibility,
+            SidebarVisibility::Shown
         );
     }
 }

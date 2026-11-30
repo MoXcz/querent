@@ -16,12 +16,12 @@ use crate::query_tab::{
     SaveFileAs, SignOut, ToggleVimMode,
 };
 use crate::release_notes::ShowReleaseNotes;
-use crate::settings;
-use crate::themes::{self, SelectTheme};
+use crate::settings::{self, InterfaceSize};
+use crate::themes::{self, SelectInterfaceSize, SelectTheme};
 use crate::updater::CheckForUpdates;
 use crate::workspace::{
     AddConnection, AddIcebergCatalog, CloseTab, FindInFolders, NewTab, NextTab, OpenFile,
-    OpenFolder, PreviousTab, ReopenClosedTab, ShowHistory,
+    OpenFolder, PreviousTab, ReopenClosedTab, ShowHistory, ToggleSidebar,
 };
 use sql_text::StatementEnd;
 use sql_text::format::KeywordCase;
@@ -146,6 +146,7 @@ fn commands(cx: &App) -> Vec<PaletteCommand> {
             ClearHistory,
         ),
     ];
+    commands.extend(view_commands(cx));
     commands.extend(settings_commands(cx));
     let selected = themes::selected(cx);
     for name in themes::names(cx) {
@@ -162,6 +163,31 @@ fn commands(cx: &App) -> Vec<PaletteCommand> {
         ));
     }
     commands
+}
+
+fn view_commands(cx: &App) -> Vec<PaletteCommand> {
+    let current_size = settings::get(cx).interface_size;
+    let sizes = InterfaceSize::ALL.into_iter().map(|size| {
+        let current = if size == current_size {
+            " (current)"
+        } else {
+            ""
+        };
+        command(
+            "View",
+            format!("Interface size: {}{current}", size.label()),
+            &["zoom", "font", "scale", "text"],
+            SelectInterfaceSize(size),
+        )
+    });
+    std::iter::once(command(
+        "View",
+        "Show or hide the sidebar",
+        &["toggle", "panel", "explorer"],
+        ToggleSidebar,
+    ))
+    .chain(sizes)
+    .collect()
 }
 
 fn settings_commands(cx: &App) -> Vec<PaletteCommand> {
@@ -328,17 +354,22 @@ pub fn open_settings(window: &mut Window, cx: &mut App) {
             SettingPage::new("General")
                 .default_open(true)
                 .group(
-                    SettingGroup::new().title("Appearance").item(
-                        SettingItem::new(
-                            "Theme",
-                            SettingField::dropdown(theme_options, themes::selected, |name, cx| {
-                                themes::select(&name, cx);
-                            }),
+                    SettingGroup::new()
+                        .title("Appearance")
+                        .item(
+                            SettingItem::new(
+                                "Theme",
+                                SettingField::dropdown(
+                                    theme_options,
+                                    themes::selected,
+                                    |name, cx| themes::select(&name, cx),
+                                ),
+                            )
+                            .description(
+                                "Built-in Solitude, or a theme from ~/.config/querent/themes.",
+                            ),
                         )
-                        .description(
-                            "Built-in Solitude, or a theme from ~/.config/querent/themes.",
-                        ),
-                    ),
+                        .item(interface_size_item()),
                 )
                 .group(
                     SettingGroup::new().title("Editor").item(
@@ -399,6 +430,28 @@ pub fn open_settings(window: &mut Window, cx: &mut App) {
             .h(px(480.))
             .child(settings_view)
     });
+}
+
+fn interface_size_item() -> SettingItem {
+    let options = InterfaceSize::ALL
+        .map(|size| (size.label().into(), size.label().into()))
+        .to_vec();
+    SettingItem::new(
+        "Interface size",
+        SettingField::dropdown(
+            options,
+            |cx| settings::get(cx).interface_size.label().into(),
+            |label: SharedString, cx| {
+                let chosen = InterfaceSize::ALL
+                    .into_iter()
+                    .find(|size| size.label() == label.as_ref());
+                if let Some(size) = chosen {
+                    themes::select_interface_size(size, cx);
+                }
+            },
+        ),
+    )
+    .description("Text, icons and controls.")
 }
 
 fn formatter_group() -> SettingGroup {

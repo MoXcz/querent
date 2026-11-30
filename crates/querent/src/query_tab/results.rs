@@ -7,22 +7,30 @@ use anyhow::Context as _;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, RopeExt as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::DataTable;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    AnyElement, AsyncApp, ClipboardItem, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    Action, Anchor, AnyElement, AsyncApp, ClipboardItem, Context, InteractiveElement as _,
+    IntoElement, ParentElement as _, Styled as _, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use sql_db::{Headers, QueryOutput, ResultSet};
 
 use super::{CancelQuery, ExportCsv, ExportJson, QueryState, QueryTab};
-use crate::results_table::{CopiedRows, CopySelection, CopySelectionWithHeaders, matching_rows};
+use crate::KEY_CONTEXT;
+use crate::results_table::{
+    CopiedRows, CopySelection, CopySelectionWithHeaders, group_digits, matching_rows, summarize,
+};
 
 /// Wait after the last key before the grid is filtered.
 const FILTER_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
+/// Wait after the selection last changed before it is summed, so a drag is summed once.
+const SUMMARY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
 
 #[derive(Clone, Copy)]
 enum ExportFormat {
@@ -106,6 +114,34 @@ impl QueryTab {
                 tracing::debug!(%error, "tab closed before the rows were filtered");
             }
         }));
+    }
+
+    /// Adds up the selected cells off the UI thread; does nothing while the selection is unchanged.
+    pub(super) fn summarize_selection(&mut self, cx: &mut Context<Self>) {
+        let selected = self.results.read(cx).delegate().selected_cells();
+        let range = selected.as_ref().map(|cells| cells.range);
+        if range == self.summarized {
+            return;
+        }
+        self.summarized = range;
+        self.selection_summary = None;
+        self.summary_task = selected.map(|cells| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SUMMARY_DELAY).await;
+                let summary = cx
+                    .background_executor()
+                    .spawn(async move { summarize(&cells) })
+                    .await;
+                let shown = this.update(cx, |this, cx| {
+                    this.selection_summary = summary.map(Into::into);
+                    cx.notify();
+                });
+                if let Err(error) = shown {
+                    tracing::debug!(%error, "tab closed before the selection was summed");
+                }
+            })
+        });
+        cx.notify();
     }
 
     /// Puts the selected grid cells on the clipboard as tab-separated text.
@@ -272,7 +308,11 @@ impl QueryTab {
                         .icon(LucideIcon::CircleStop)
                         .label("Cancel")
                         .disabled(cancelling)
-                        .tooltip("Stop the query on the server (Ctrl+Shift+C)")
+                        .tooltip_with_action(
+                            "Stop the query on the server",
+                            &CancelQuery,
+                            Some(KEY_CONTEXT),
+                        )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.cancel_query(&CancelQuery, window, cx);
                         })),
@@ -280,29 +320,18 @@ impl QueryTab {
         )
     }
 
-    /// Row count and the no-limit rerun under the grid, shown while it holds a result.
+    /// The filter, what the selected cells add up to and the no-limit rerun, under the grid.
     pub(super) fn render_results_footer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let result = self
             .shown_result
             .as_ref()
             .filter(|result| !result.columns.is_empty())?;
-        let shown = self.results.read(cx).delegate().shown_count();
-        let mut summary = if shown == result.rows.len() {
-            format!("{shown} rows")
-        } else {
-            format!("{shown} of {} rows", result.rows.len())
-        };
-        let truncated = result.truncated;
         // Results shown without a query, such as an Iceberg preview, have nothing to run again.
-        let can_rerun = truncated && self.last_run.is_some();
-        if truncated {
-            summary.push_str(
-                " (first rows only: the row limit or the 1 GB result budget was reached)",
-            );
-        }
+        let can_rerun = result.truncated && self.last_run.is_some();
         Some(
             h_flex()
                 .justify_between()
+                .gap_3()
                 .px_2()
                 .py_1()
                 .border_t_1()
@@ -310,22 +339,34 @@ impl QueryTab {
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(
-                    h_flex().gap_3().child(summary).child(
-                        div()
-                            .w(px(220.))
-                            .child(Input::new(&self.filter_input).xsmall()),
-                    ),
+                    div()
+                        .w(px(220.))
+                        .flex_none()
+                        .child(Input::new(&self.filter_input).xsmall()),
                 )
-                .children(can_rerun.then(|| {
-                    Button::new("rerun-without-limit")
-                        .ghost()
-                        .xsmall()
-                        .label("Run again without limit")
-                        .tooltip("Runs the same SQL again without the row limit")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.rerun_without_limit(window, cx);
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap_3()
+                        .children(self.selection_summary.clone().map(|summary| {
+                            div().text_color(cx.theme().foreground).child(summary)
                         }))
-                })),
+                        .children(result.truncated.then(|| {
+                            div().truncate().child(
+                                "First rows only: the row limit or the 1 GB result budget was reached",
+                            )
+                        }))
+                        .children(can_rerun.then(|| {
+                            Button::new("rerun-without-limit")
+                                .ghost()
+                                .xsmall()
+                                .label("Run again without limit")
+                                .tooltip("Runs the same SQL again without the row limit")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.rerun_without_limit(window, cx);
+                                }))
+                        })),
+                ),
         )
     }
 
@@ -432,88 +473,105 @@ impl QueryTab {
         }
     }
 
-    /// Above the grid: one button per result set and one for messages when there
-    /// is more than one view, and Export CSV while a result with columns shows.
+    /// Above the grid: a tab per result set and one for messages, the row count and Export.
     pub(super) fn render_result_switcher(
         &self,
         output: &QueryOutput,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let views = output.result_sets.len() + usize::from(!output.messages.is_empty());
-        let exportable = !self.show_messages
-            && self
-                .shown_result
-                .as_ref()
-                .is_some_and(|result| !result.columns.is_empty());
-        if views < 2 && !exportable {
+        let result_count = output.result_sets.len();
+        let mut tabs: Vec<Tab> = (1..=result_count)
+            .map(|number| {
+                if result_count == 1 {
+                    Tab::new().label("Result")
+                } else {
+                    Tab::new().label(format!("Result {number}"))
+                }
+            })
+            .collect();
+        if !output.messages.is_empty() {
+            tabs.push(Tab::new().label(format!("Messages · {}", output.messages.len())));
+        }
+        if tabs.is_empty() {
             return div().into_any_element();
         }
-        let export = exportable.then(|| {
-            h_flex()
-                .gap_1()
-                .child(
-                    Button::new("export-csv")
-                        .ghost()
-                        .xsmall()
-                        .icon(LucideIcon::Download)
-                        .label("Export CSV")
-                        .tooltip("Save the rows shown as CSV (Ctrl+Shift+E)")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.export_csv(&ExportCsv, window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("export-json")
-                        .ghost()
-                        .xsmall()
-                        .label("JSON")
-                        .tooltip("Save the rows shown as JSON")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.export_json(&ExportJson, window, cx);
-                        })),
-                )
+        let result = self
+            .shown_result
+            .as_ref()
+            .filter(|result| !self.show_messages && !result.columns.is_empty());
+        let row_count = result.map(|result| {
+            let shown = self.results.read(cx).delegate().shown_count();
+            row_count_text(shown, result.rows.len())
         });
-        let mut views_bar = h_flex().gap_1();
-        let bar = h_flex()
-            .justify_between()
+        let export = result.is_some().then(|| export_menu(cx));
+        TabBar::new("result-views")
+            .underline()
+            .small()
+            .w_full()
             .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().border);
-        for (index, result) in output.result_sets.iter().enumerate() {
-            let selected = !self.show_messages && index == self.shown_index;
-            let label = format!("Result {} · {} rows", index + 1, result.rows.len());
-            let mut button = Button::new(("result-set", index))
-                .xsmall()
-                .label(label)
-                .on_click(cx.listener(move |this, _, _, cx| this.select_result_set(index, cx)));
-            button = if selected {
-                button.primary()
+            .selected_index(if self.show_messages {
+                result_count
             } else {
-                button.ghost()
-            };
-            views_bar = views_bar.child(button);
-        }
-        if !output.messages.is_empty() {
-            let label = format!("Messages · {}", output.messages.len());
-            let mut button = Button::new("messages")
-                .xsmall()
-                .label(label)
-                .on_click(cx.listener(|this, _, _, cx| {
+                self.shown_index
+            })
+            .on_click(cx.listener(move |this, index: &usize, _, cx| {
+                if *index < result_count {
+                    this.select_result_set(*index, cx);
+                } else {
                     this.show_messages = true;
                     cx.notify();
-                }));
-            button = if self.show_messages {
-                button.primary()
-            } else {
-                button.ghost()
-            };
-            views_bar = views_bar.child(button);
-        }
-        // A single view needs no switcher, only the export button.
-        bar.child(if views < 2 { h_flex() } else { views_bar })
-            .children(export)
+                }
+            }))
+            .children(tabs)
+            .suffix(
+                h_flex()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .children(row_count)
+                    .children(export),
+            )
             .into_any_element()
+    }
+}
+
+fn export_menu(cx: &mut Context<QueryTab>) -> impl IntoElement + use<> {
+    let tab = cx.weak_entity();
+    Button::new("export")
+        .ghost()
+        .compact()
+        .xsmall()
+        .icon(LucideIcon::Download)
+        .label("Export")
+        .dropdown_caret(true)
+        .tooltip("Save the rows shown to a file")
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let item = |label: &'static str, action: Box<dyn Action>, format: ExportFormat| {
+                let tab = tab.clone();
+                PopupMenuItem::new(label)
+                    .action(action)
+                    .on_click(move |_, _, cx| {
+                        let exported = tab.update(cx, |tab, cx| tab.export(format, cx));
+                        if let Err(error) = exported {
+                            tracing::debug!(%error, "tab closed before the export");
+                        }
+                    })
+            };
+            menu.item(item("CSV", Box::new(ExportCsv), ExportFormat::Csv))
+                .item(item("JSON", Box::new(ExportJson), ExportFormat::Json))
+        })
+}
+
+fn row_count_text(shown: usize, total: usize) -> String {
+    let total_text = group_digits(&total.to_string());
+    let noun = if total == 1 { "row" } else { "rows" };
+    if shown == total {
+        format!("{total_text} {noun}")
+    } else {
+        format!(
+            "{} of {total_text} {noun}",
+            group_digits(&shown.to_string())
+        )
     }
 }
 
@@ -627,6 +685,13 @@ fn export_file_name(tab_number: usize, database: &str, extension: &str) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_counts_name_the_filtered_rows() {
+        assert_eq!(row_count_text(1, 1), "1 row");
+        assert_eq!(row_count_text(50_000, 50_000), "50,000 rows");
+        assert_eq!(row_count_text(12, 1_500), "12 of 1,500 rows");
+    }
 
     #[test]
     fn export_file_name_is_safe() {

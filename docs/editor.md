@@ -13,7 +13,7 @@ On SQL Server and PostgreSQL an expanded table lists its keys, checks and indexe
 
 ## Results
 
-Above the grid sit a button per result set, Messages, and Export CSV and JSON.
+Above the grid sit a tab per result set, Messages, the row count, and an Export menu for CSV and JSON.
 
 | To | Do |
 | --- | --- |
@@ -22,6 +22,7 @@ Above the grid sit a button per result set, Messages, and Export CSV and JSON.
 | Select cells | click a cell, then drag or Shift-click to another; a border marks the rectangle |
 | Select whole rows | click a row number; drag down the numbers or Shift-click another for more |
 | Select the whole result | click the empty corner above the row numbers |
+| Add up cells | select two or more; their count, sum and average show under the grid; text counts too, but the sum and average cover only the numbers |
 | Copy the selected cells | `Ctrl+C`; `Ctrl+Shift+C` adds a line of their column names (Cmd on macOS), or right-click |
 | Copy a row, with or without column names, or every row | right-click a row |
 | See a value longer than 500 characters | right-click a row and view its full values; each has a Copy button |

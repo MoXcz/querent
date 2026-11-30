@@ -1,19 +1,22 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::separator::Separator;
+use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, h_resizable, resizable_panel,
-    v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, h_resizable,
+    resizable_panel, v_flex,
 };
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, Styled as _, Subscription, Task, Window, actions, div, px,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
+    Render, SharedString, Styled as _, Subscription, Task, Window, actions, div, px,
 };
 
 use crate::command_palette::{self, OpenCommandPalette, OpenSettings};
@@ -29,7 +32,7 @@ use crate::lsp_servers::{self, LspServers, ServerStatus};
 use crate::object_explorer::{ExplorerEvent, ObjectExplorer};
 use crate::query_tab::{ConnectionFields, FileText, QueryTab, read_sql_file};
 use crate::release_notes::LastStart;
-use crate::session::{self, SavedTab, Session, SidebarView};
+use crate::session::{self, SavedTab, Session, SidebarView, SidebarVisibility};
 use crate::tokio_bridge;
 
 pub const WORKSPACE_CONTEXT: &str = "Workspace";
@@ -58,7 +61,9 @@ actions!(
         /// Search the text of the files in the open folders.
         FindInFolders,
         /// Add an Iceberg REST catalog to the sidebar.
-        AddIcebergCatalog
+        AddIcebergCatalog,
+        /// Show or hide the sidebar.
+        ToggleSidebar
     ]
 );
 
@@ -90,6 +95,10 @@ pub struct Workspace {
     iceberg_explorer: Entity<IcebergExplorer>,
     _iceberg_subscription: Subscription,
     sidebar: SidebarView,
+    sidebar_visibility: SidebarVisibility,
+    /// "Write a query" hid the first-run screen.
+    first_run_dismissed: bool,
+    _connections_observation: Subscription,
     /// The open Find in Folder dialog's events.
     find_subscription: Option<Subscription>,
     open_folder_task: Option<Task<()>>,
@@ -133,6 +142,11 @@ impl Workspace {
             iceberg_explorer,
             _iceberg_subscription: iceberg_subscription,
             sidebar: SidebarView::default(),
+            sidebar_visibility: SidebarVisibility::default(),
+            first_run_dismissed: false,
+            // The first connection ends the first-run screen.
+            _connections_observation: cx
+                .observe_global::<connections::ConnectionStore>(|_, cx| cx.notify()),
             find_subscription: None,
             open_folder_task: None,
             // The status line shows the active tab's language server.
@@ -246,6 +260,7 @@ impl Workspace {
     fn restore(&mut self, saved: Session, window: &mut Window, cx: &mut Context<Self>) {
         let active = saved.active;
         self.sidebar = saved.sidebar;
+        self.sidebar_visibility = saved.sidebar_visibility;
         self.file_explorer
             .update(cx, |explorer, cx| explorer.restore(saved.folders, cx));
         self.dbt_explorer.update(cx, |explorer, _| {
@@ -362,7 +377,27 @@ impl Workspace {
         self.file_explorer
             .update(cx, |explorer, cx| explorer.open_folder(path, cx));
         self.sync_dbt_folders(cx);
-        self.sidebar = SidebarView::Files;
+        self.reveal_sidebar(SidebarView::Files);
+        self.schedule_session_save(cx);
+        cx.notify();
+    }
+
+    fn reveal_sidebar(&mut self, view: SidebarView) {
+        self.sidebar = view;
+        self.sidebar_visibility = SidebarVisibility::Shown;
+    }
+
+    fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_visibility = match self.sidebar_visibility {
+            SidebarVisibility::Shown => {
+                // Focus left in a hidden view would cut the workspace off from its keys.
+                if let Some(tab) = self.active_tab() {
+                    tab.read(cx).editor_focus_handle(cx).focus(window, cx);
+                }
+                SidebarVisibility::Hidden
+            }
+            SidebarVisibility::Hidden => SidebarVisibility::Shown,
+        };
         self.schedule_session_save(cx);
         cx.notify();
     }
@@ -520,7 +555,7 @@ impl Workspace {
                     );
                     return;
                 };
-                self.sidebar = SidebarView::Database;
+                self.reveal_sidebar(SidebarView::Database);
                 let object = relation_object(relation);
                 self.explorer.update(cx, |explorer, cx| {
                     explorer.reveal(
@@ -572,7 +607,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sidebar = SidebarView::Iceberg;
+        self.reveal_sidebar(SidebarView::Iceberg);
         self.iceberg_explorer.update(cx, |_, cx| {
             IcebergExplorer::ask_catalog(None, window, cx);
         });
@@ -735,6 +770,7 @@ impl Workspace {
             active: self.active_index,
             folders: self.file_explorer.read(cx).saved_folders(),
             sidebar: self.sidebar,
+            sidebar_visibility: self.sidebar_visibility,
             last_version: Some(crate::release_notes::CURRENT_VERSION.to_owned()),
             dbt_databases: self.dbt_explorer.read(cx).preview_databases(),
             iceberg_catalogs: self.iceberg_explorer.read(cx).saved_catalogs(),
@@ -1152,7 +1188,7 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .icon(IconName::Close)
-                    .tooltip("Close tab (Ctrl+Shift+W)")
+                    .tooltip_with_action("Close tab", &CloseTab, Some(WORKSPACE_CONTEXT))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.close_tab_at(index, window, cx);
@@ -1174,7 +1210,7 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .icon(IconName::Plus)
-                        .tooltip("New tab (Ctrl+N)")
+                        .tooltip_with_action("New tab", &NewTab, Some(WORKSPACE_CONTEXT))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.new_tab(&NewTab, window, cx);
                         })),
@@ -1243,18 +1279,11 @@ impl Workspace {
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (status, vim_status, connection) = self
-            .active_tab()
-            .map(|tab| {
-                let tab = tab.read(cx);
-                (
-                    tab.status_text(),
-                    tab.vim_status(cx),
-                    tab.connection_fields(cx).connection,
-                )
-            })
-            .unwrap_or_default();
-        let server_status = connection
+        let tab = self.active_tab().map(|tab| tab.read(cx));
+        let status = tab.map(|tab| tab.run_status(cx)).unwrap_or_default();
+        let vim_status = tab.and_then(|tab| tab.vim_status(cx));
+        let server_status = tab
+            .and_then(|tab| tab.connection_fields(cx).connection)
             .and_then(|connection| lsp_servers::status(cx, &connection))
             .map(|(command, status)| match status {
                 ServerStatus::Starting => format!("{command}: starting"),
@@ -1264,36 +1293,150 @@ impl Workspace {
                     format!("{command}: {message}; retry in {}s", wait.as_secs())
                 }
             });
-        h_flex()
-            .justify_between()
-            .px_2()
-            .py_1()
-            .border_t_1()
-            .border_color(cx.theme().status_bar_border)
-            .bg(cx.theme().status_bar)
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(
-                h_flex()
-                    .gap_3()
-                    .children(vim_status.map(|mode| {
-                        div()
-                            .min_w_16()
-                            .text_color(cx.theme().foreground)
-                            .child(mode)
-                    }))
-                    .child(status),
-            )
-            .children(server_status.map(|text| div().child(text)))
-            .child(
+        let (sidebar_icon, sidebar_tooltip) = match self.sidebar_visibility {
+            SidebarVisibility::Shown => (IconName::PanelLeftClose, "Hide the sidebar"),
+            SidebarVisibility::Hidden => (IconName::PanelLeftOpen, "Show the sidebar"),
+        };
+        let sections = [
+            server_status.map(SharedString::from),
+            status.target,
+            status.elapsed,
+            status.shape,
+        ];
+        let bar = StatusBar::new().child(
+            h_flex()
+                .min_w_0()
+                .gap_3()
+                .child(
+                    Button::new("toggle-sidebar")
+                        .ghost()
+                        .xsmall()
+                        .icon(sidebar_icon)
+                        .accessibility_label(sidebar_tooltip)
+                        .tooltip_with_action(
+                            sidebar_tooltip,
+                            &ToggleSidebar,
+                            Some(WORKSPACE_CONTEXT),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_sidebar(&ToggleSidebar, window, cx);
+                        })),
+                )
+                .children(vim_status.map(|mode| {
+                    div()
+                        .min_w_16()
+                        .text_color(cx.theme().foreground)
+                        .child(mode)
+                }))
+                .child(div().min_w_0().truncate().child(status.message)),
+        );
+        sections
+            .into_iter()
+            .flatten()
+            .fold(bar, |bar, section| {
+                bar.right(div().flex_none().child(section))
+                    .right(Separator::vertical().h_3())
+            })
+            .right(
                 Button::new("open-settings")
                     .ghost()
                     .xsmall()
                     .icon(IconName::Settings)
-                    .tooltip("Settings (or ctrl-shift-p for every command)")
+                    .accessibility_label("Settings")
+                    .tooltip_with_action("Settings", &OpenSettings, Some(WORKSPACE_CONTEXT))
                     // Opened directly: with nothing focused an action would not reach the workspace.
                     .on_click(|_, window, cx| command_palette::open_settings(window, cx)),
             )
+    }
+
+    /// Ways to start, over a tab that has nothing in it, until there is a connection.
+    fn render_first_run(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let unused = self
+            .active_tab()
+            .is_some_and(|tab| tab.read(cx).is_unused(cx));
+        if self.first_run_dismissed || !unused || !connections::names(cx).is_empty() {
+            return None;
+        }
+        Some(
+            v_flex()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .bg(cx.theme().background)
+                .child(
+                    Icon::new(LucideIcon::DatabaseZap)
+                        .large()
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Connect to a database"),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("SQL Server, Microsoft Fabric, PostgreSQL, SQLite or Snowflake"),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("first-run-add-connection")
+                                .primary()
+                                .small()
+                                .label("Add connection")
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    Self::open_connection_dialog(None, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("first-run-open-file")
+                                .outline()
+                                .small()
+                                .label("Open file")
+                                .tooltip_with_action(
+                                    "Open .sql files",
+                                    &OpenFile,
+                                    Some(WORKSPACE_CONTEXT),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_file(&OpenFile, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("first-run-open-folder")
+                                .outline()
+                                .small()
+                                .label("Open folder")
+                                .tooltip_with_action(
+                                    "Open a folder in the sidebar",
+                                    &OpenFolder,
+                                    Some(WORKSPACE_CONTEXT),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_folder(&OpenFolder, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("first-run-write")
+                                .ghost()
+                                .small()
+                                .label("Write a query")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.first_run_dismissed = true;
+                                    if let Some(tab) = this.active_tab() {
+                                        tab.read(cx).editor_focus_handle(cx).focus(window, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+        )
     }
 }
 
@@ -1317,6 +1460,7 @@ impl Render for Workspace {
             ))
             .on_action(cx.listener(Self::find_in_folders))
             .on_action(cx.listener(Self::add_iceberg_catalog))
+            .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(
                 cx.listener(|_, _: &crate::updater::CheckForUpdates, window, cx| {
                     crate::updater::check(true, window, cx);
@@ -1341,6 +1485,9 @@ impl Render for Workspace {
                     h_resizable("workspace-split")
                         .child(
                             resizable_panel()
+                                // Fixed, so it has the same width when shown again.
+                                .fixed()
+                                .visible(self.sidebar_visibility == SidebarVisibility::Shown)
                                 .size(px(280.))
                                 .size_range(px(180.)..px(600.))
                                 .child(
@@ -1359,9 +1506,11 @@ impl Render for Workspace {
                                     .child(self.render_tab_bar(cx))
                                     .child(
                                         div()
+                                            .relative()
                                             .flex_1()
                                             .min_h_0()
-                                            .children(self.active_tab().cloned()),
+                                            .children(self.active_tab().cloned())
+                                            .children(self.render_first_run(cx)),
                                     ),
                             ),
                         ),

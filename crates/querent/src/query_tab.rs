@@ -31,7 +31,7 @@ use crate::connections::{self, ConnectionStore};
 use crate::database_picker::{DatabaseChoices, DatabaseSelect};
 use crate::history;
 use crate::lsp_servers::LspServers;
-use crate::results_table::ResultsTable;
+use crate::results_table::{CellRange, ResultsTable, group_digits};
 use crate::schema_cache::{self, SchemaCache};
 use crate::settings::{self, SettingsStore};
 use crate::sql_language::{SqlCompletions, SqlHover, TabTarget};
@@ -139,6 +139,17 @@ pub struct ConnectionFields {
     pub database: String,
 }
 
+/// What the status bar says about a tab, one field per section.
+#[derive(Debug, Clone, Default)]
+pub struct RunStatus {
+    pub message: SharedString,
+    /// The connection and database a run goes to.
+    pub target: Option<SharedString>,
+    pub elapsed: Option<SharedString>,
+    /// Rows × columns of the result shown.
+    pub shape: Option<SharedString>,
+}
+
 type ConnectionSelect = SelectState<Vec<SharedString>>;
 
 type ServerView = (bool, Vec<lsp_types::Diagnostic>);
@@ -171,6 +182,11 @@ pub struct QueryTab {
     filter_input: Entity<InputState>,
     /// Pending filter pass; replacing it restarts the delay.
     filter_task: Option<Task<()>>,
+    /// Count, sum and average of the selected cells, under the grid.
+    selection_summary: Option<SharedString>,
+    /// The selection that summary is for, or is being computed for.
+    summarized: Option<CellRange>,
+    summary_task: Option<Task<()>>,
     /// The next run ignores the row limit ("Run again without limit").
     without_row_limit: bool,
     /// The last run left a transaction open on this tab's connection.
@@ -251,6 +267,7 @@ impl QueryTab {
             cx.on_focus_in(&database_select.focus_handle(cx), window, |this, _, cx| {
                 this.request_databases(cx);
             }),
+            cx.observe(&results, |this, _, cx| this.summarize_selection(cx)),
             cx.observe_global_in::<SchemaCache>(window, Self::on_schema_cache_changed),
             cx.observe_global_in::<ConnectionStore>(window, Self::on_connections_changed),
             // The editor notifies on every cursor move and caret blink.
@@ -267,6 +284,8 @@ impl QueryTab {
                 if matches!(event, InputEvent::Change) {
                     this.schedule_syntax_check(cx);
                     this.refresh_modified(cx);
+                    // The first-run screen hides once the tab has text.
+                    cx.notify();
                 }
             }),
         ];
@@ -290,6 +309,9 @@ impl QueryTab {
             show_messages: false,
             filter_input,
             filter_task: None,
+            selection_summary: None,
+            summarized: None,
+            summary_task: None,
             without_row_limit: false,
             open_transaction: false,
             last_run: None,
@@ -1242,13 +1264,11 @@ impl QueryTab {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                div()
-                    .w(px(240.))
-                    .child(
-                        Select::new(&self.connection_select)
-                            .small()
-                            .placeholder("Connection"),
-                    ),
+                div().w(px(240.)).child(
+                    Select::new(&self.connection_select)
+                        .small()
+                        .placeholder("Connection"),
+                ),
             )
             .children(self.is_production(cx).then(|| {
                 div()
@@ -1289,40 +1309,77 @@ impl QueryTab {
                     .icon(LucideIcon::Play)
                     .loading(running)
                     .label(if running { "Running" } else { "Run" })
-                    .tooltip("Run statement under cursor or selection (Ctrl+Enter). Run all: Ctrl+Shift+Enter")
+                    .tooltip_with_action(
+                        "Run the selection, or the statement under the cursor",
+                        &RunQuery,
+                        Some(KEY_CONTEXT),
+                    )
                     .disabled(running)
                     .on_click(
                         cx.listener(|this, _, window, cx| this.run_query(&RunQuery, window, cx)),
                     ),
             )
             .child(
-                Button::new("cancel")
+                Button::new("format")
+                    .ghost()
                     .small()
-                    .icon(LucideIcon::CircleStop)
-                    .label("Cancel")
-                    .disabled(
-                        !matches!(self.state, QueryState::Running { cancelling: false, .. }),
-                    )
+                    .icon(LucideIcon::WandSparkles)
+                    .accessibility_label("Format SQL")
+                    .tooltip_with_action("Format SQL", &FormatSql, Some(KEY_CONTEXT))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.cancel_query(&CancelQuery, window, cx);
+                        this.format_sql(&FormatSql, window, cx);
                     })),
             )
     }
 
-    pub fn status_text(&self) -> String {
-        let status = self.query_status_text();
-        let status = if self.open_transaction {
-            format!("Open transaction · {status}")
-        } else {
-            status
+    /// Nothing typed, opened, run or shown yet.
+    pub fn is_unused(&self, cx: &App) -> bool {
+        matches!(self.state, QueryState::Idle) && self.shown_result.is_none() && self.is_blank(cx)
+    }
+
+    pub fn run_status(&self, cx: &App) -> RunStatus {
+        let fields = self.connection_fields(cx);
+        let target = fields.connection.map(|connection| {
+            if fields.database.is_empty() {
+                connection
+            } else {
+                format!("{connection} · {}", fields.database).into()
+            }
+        });
+        let elapsed = match &self.state {
+            QueryState::Cancelled { elapsed } | QueryState::Done { elapsed, .. } => {
+                Some(format!("{:.2}s", elapsed.as_secs_f64()).into())
+            }
+            QueryState::Idle | QueryState::Running { .. } | QueryState::Failed { .. } => None,
         };
-        match &self.export_notice {
-            Some(notice) => format!("{status} · {notice}"),
-            None => status,
+        let shape = self
+            .shown_result
+            .as_ref()
+            .filter(|result| !self.is_running() && !result.columns.is_empty())
+            .map(|result| {
+                format!(
+                    "{} × {}",
+                    group_digits(&result.rows.len().to_string()),
+                    result.columns.len()
+                )
+                .into()
+            });
+        let transaction = self.open_transaction.then(|| "Open transaction".to_owned());
+        let notice = self.export_notice.as_ref().map(ToString::to_string);
+        let message = [transaction, Some(self.state_text()), notice]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        RunStatus {
+            message: message.into(),
+            target,
+            elapsed,
+            shape,
         }
     }
 
-    fn query_status_text(&self) -> String {
+    fn state_text(&self) -> String {
         match &self.state {
             QueryState::Idle => "Ready".to_owned(),
             QueryState::Running {
@@ -1338,28 +1395,12 @@ impl QueryTab {
                 },
                 started.elapsed().as_secs_f64()
             ),
-            QueryState::Cancelled { elapsed } => {
-                format!("Cancelled · {:.2}s", elapsed.as_secs_f64())
-            }
+            QueryState::Cancelled { .. } => "Cancelled".to_owned(),
             QueryState::Failed { .. } => "Failed".to_owned(),
-            QueryState::Done {
-                output,
-                elapsed,
-                failed,
-                error_line: _,
-            } => {
-                let mut parts = Vec::new();
-                if *failed {
-                    parts.push("Failed".to_owned());
-                }
+            QueryState::Done { output, failed, .. } => {
+                let mut parts = vec![if *failed { "Failed" } else { "Done" }.to_owned()];
                 if let Some(ran_lines) = &self.ran_lines {
                     parts.push(ran_lines.to_string());
-                }
-                if let Some(result_set) = output.result_sets.get(self.shown_index) {
-                    parts.push(format!("{} rows", result_set.rows.len()));
-                    if result_set.truncated {
-                        parts.push("truncated".to_owned());
-                    }
                 }
                 if output.result_sets.len() > 1 {
                     parts.push(format!("{} result sets", output.result_sets.len()));
@@ -1367,7 +1408,6 @@ impl QueryTab {
                 if let Some(count) = output.rows_affected {
                     parts.push(format!("{count} rows affected"));
                 }
-                parts.push(format!("{:.2}s", elapsed.as_secs_f64()));
                 // A failed run's last message is the error, too long for one line.
                 if let Some(message) = output.messages.last().filter(|_| !failed) {
                     parts.push(message.clone());

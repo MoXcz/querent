@@ -200,7 +200,7 @@ impl FindInFolder {
                 let element = match row {
                     ResultRow::File(label) => div()
                         .id(("find-row", index))
-                        .h(px(24.))
+                        .h_6()
                         .px_2()
                         .pt_1()
                         .text_sm()
@@ -209,7 +209,7 @@ impl FindInFolder {
                         .child(label.clone()),
                     ResultRow::Line { label, .. } => div()
                         .id(("find-row", index))
-                        .h(px(24.))
+                        .h_6()
                         .px_2()
                         .text_sm()
                         .font_family(cx.theme().mono_font_family.clone())

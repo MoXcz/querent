@@ -1,6 +1,6 @@
 # Settings
 
-Open Settings with `Ctrl+,` or the gear in the status bar, or find any setting by name in the command palette (`Ctrl+Shift+P`). Settings cover the theme, vim mode, explorer grouping, format style and row limit, and are saved in `~/.config/querent/settings.toml`.
+Open Settings with `Ctrl+,` or the gear in the status bar, or find any setting by name in the command palette (`Ctrl+Shift+P`). Settings cover the theme, interface size, vim mode, explorer grouping, format style and row limit, and are saved in `~/.config/querent/settings.toml`.
 
 ## Themes
 
