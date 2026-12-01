@@ -260,6 +260,12 @@ impl Vim {
         }
     }
 
+    /// The character visual mode's moving end is on; the editor's own cursor sits after it.
+    #[must_use]
+    pub fn visual_head(&self) -> Option<usize> {
+        self.visual.map(|visual| visual.head)
+    }
+
     /// Keys typed so far for an unfinished command, or the search being typed.
     #[must_use]
     pub fn pending_text(&self) -> String {
@@ -2151,6 +2157,18 @@ mod tests {
             },
         );
         assert!(!insert.handled);
+    }
+
+    #[test]
+    fn visual_mode_reports_the_character_it_ends_on() {
+        let mut vim = Vim::default();
+        let buffer = Buffer {
+            text: "ab",
+            cursor: 1,
+        };
+        assert_eq!(vim.visual_head(), None);
+        vim.handle_key(Key::Char('v'), buffer);
+        assert_eq!(vim.visual_head(), Some(1));
     }
 
     #[test]

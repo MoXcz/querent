@@ -42,6 +42,8 @@ mod files;
 pub use files::{FileText, read_sql_file};
 mod language;
 mod results;
+mod windows;
+use windows::end_block_cursor;
 
 actions!(
     querent,
@@ -153,6 +155,14 @@ pub struct RunStatus {
 
 type ConnectionSelect = SelectState<Vec<SharedString>>;
 
+/// Where vim's block goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BlockCursor {
+    Character(Range<usize>),
+    /// After the last character of the text.
+    End,
+}
+
 type ServerView = (bool, Vec<lsp_types::Diagnostic>);
 
 pub struct QueryTab {
@@ -203,8 +213,8 @@ pub struct QueryTab {
     block_cursor: Option<RangeDecorationCollection>,
     /// Draws the character under the block cursor in the background color, as vim does.
     block_cursor_text: Option<TextDecorationCollection>,
-    /// The range and the caret and background colors the block cursor was drawn with.
-    block_cursor_range: Option<(Range<usize>, Hsla, Hsla)>,
+    /// The block cursor and the caret and background colors it was drawn with.
+    drawn_block_cursor: Option<(BlockCursor, Hsla, Hsla)>,
     /// Brief fill over the SQL that was sent to the server.
     run_highlight: Option<RangeDecorationCollection>,
     /// This tab's document URI for language servers.
@@ -321,7 +331,7 @@ impl QueryTab {
             vim: Vim::default(),
             block_cursor: None,
             block_cursor_text: None,
-            block_cursor_range: None,
+            drawn_block_cursor: None,
             run_highlight: None,
             run_highlight_task: None,
             syntax_check: None,
@@ -721,28 +731,45 @@ impl QueryTab {
         outcome.handled
     }
 
+    fn wanted_block_cursor(&self, cx: &App) -> Option<BlockCursor> {
+        if !settings::get(cx).vim_mode || self.vim.mode() == Mode::Insert {
+            return None;
+        }
+        // Runs on every caret blink, so it reads one character, not the buffer.
+        let editor = self.editor.read(cx);
+        let cursor = self.vim.visual_head().unwrap_or_else(|| editor.cursor());
+        // A newline fills a one-space cell, so empty lines get a block too.
+        Some(match editor.text().char_at(cursor) {
+            Some(character) => BlockCursor::Character(cursor..cursor + character.len_utf8()),
+            None => BlockCursor::End,
+        })
+    }
+
+    fn block_is_at_end(&self) -> bool {
+        matches!(self.drawn_block_cursor, Some((BlockCursor::End, ..)))
+    }
+
     fn update_block_cursor(&mut self, cx: &mut Context<Self>) {
-        let wanted = if settings::get(cx).vim_mode && self.vim.mode() != Mode::Insert {
-            // Runs on every caret blink, so it reads one character, not the buffer.
-            let editor = self.editor.read(cx);
-            let cursor = editor.cursor();
-            // A newline fills a one-space cell, so empty lines get a block too.
-            // The end of the text has no cell, and keeps the thin caret.
-            editor
-                .text()
-                .char_at(cursor)
-                .map(|character| cursor..cursor + character.len_utf8())
-        } else {
-            None
-        };
+        let block = self.wanted_block_cursor(cx);
         // The colors are part of the key, so a theme switch redraws the block.
-        let drawn = wanted
+        let drawn = block
             .clone()
-            .map(|range| (range, cx.theme().caret, cx.theme().background));
-        if drawn == self.block_cursor_range {
+            .map(|block| (block, cx.theme().caret, cx.theme().background));
+        let wanted = match block {
+            Some(BlockCursor::Character(range)) => Some(range),
+            Some(BlockCursor::End) | None => None,
+        };
+        // An edit moves or erases the decoration, so the same range may need drawing again.
+        let ranges = self
+            .block_cursor
+            .as_ref()
+            .map(|collection| collection.get_ranges(cx))
+            .unwrap_or_default();
+        if drawn == self.drawn_block_cursor && ranges.as_slice() == wanted.as_slice() {
             return;
         }
-        self.block_cursor_range = drawn;
+        self.drawn_block_cursor = drawn;
+        cx.notify();
         let fills: Vec<RangeDecoration> = wanted
             .iter()
             .map(|range| {
@@ -1459,9 +1486,16 @@ impl Render for QueryTab {
                 div().flex_1().min_h_0().child(
                     v_resizable("editor-results")
                         .child(
-                            resizable_panel()
-                                .size(px(320.))
-                                .child(Editor::new(&self.editor).bordered(false).h_full()),
+                            resizable_panel().size(px(320.)).child(
+                                div()
+                                    .relative()
+                                    .size_full()
+                                    .child(Editor::new(&self.editor).bordered(false).h_full())
+                                    .children(
+                                        self.block_is_at_end()
+                                            .then(|| end_block_cursor(&self.editor)),
+                                    ),
+                            ),
                         )
                         .child(resizable_panel().child(self.render_results(cx))),
                 ),
