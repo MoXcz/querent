@@ -2,6 +2,24 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
+## 0.7.1
+
+### Charts
+
+- A **Chart** tab above the results draws the rows the grid shows as bars, lines, areas, dots or a pie. Auto picks the chart and its columns.
+- Menus change the chart, X, Y, how rows that share an X combine, and a column to split into series. Hover to read the values.
+- What a chart leaves out or merges is said next to its title.
+
+### Keyboard
+
+- Arrow keys, Home, End, Page Up and Page Down move the cell in the results grid, and Shift extends the selection.
+- With vim keys on, the grid takes motions and counts, `v` and `V`, `y` and `yy`, and `/` for the row filter.
+- `Ctrl+W` then `h`, `j`, `k`, `l` or `w` moves between the sidebar, the editor and the results. In the sidebar, `j`, `k` and the arrow keys move along the rows, and Enter, Space or `o` opens one.
+
+### Fixes
+
+- The vim block cursor stays visible at the end of the text, after an edit and in visual mode.
+
 ## 0.7.0
 
 ### Results grid
