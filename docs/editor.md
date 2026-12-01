@@ -64,7 +64,7 @@ With a row limit set in Settings, a single read-only statement stops on the serv
 
 ## Completion
 
-While you type, a menu offers tables after `from` and `join`, the columns of `alias.`, and keywords. Hover over a table or column to see its columns or type.
+While you type, a menu offers tables after `from` and `join`, the columns of `alias.`, and keywords. Tab or Enter accepts the selected entry; `Ctrl+N` and `Ctrl+P` or the arrow keys move through the menu. Hover over a table or column to see its columns or type.
 
 On SQL Server, Fabric and Snowflake, names can reach into another database on the same connection: after `from`, the menu also offers database names, `DBBI_RH.` offers that database's schemas, and `DBBI_RH.dbo.` its tables. Columns of `DBBI_RH.dbo.WB_Empleados e` complete after `e.`. The other database's names load the first time you use it, so the menu fills in a moment later.
 

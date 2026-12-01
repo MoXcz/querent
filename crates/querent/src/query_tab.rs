@@ -7,7 +7,7 @@ use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::input::{
-    Copy, Cut, Editor, EditorState, InputEvent, InputState, MoveDown, MoveUp, Paste,
+    Copy, Cut, Editor, EditorState, Enter, InputEvent, InputState, MoveDown, MoveUp, Paste,
     RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, Redo, RopeExt as _,
     TextDecoration, TextDecorationCollection, Undo,
 };
@@ -625,8 +625,7 @@ impl QueryTab {
         })
     }
 
-    /// `ctrl-n` and `ctrl-p` move through an open completion menu, as in vim;
-    /// with the menu closed they keep their usual bindings (`ctrl-n` opens a tab).
+    /// With the menu open, `ctrl-n` and `ctrl-p` move and Tab accepts; closed, they keep their usual bindings.
     fn handle_menu_keystroke(
         &mut self,
         keystroke: &Keystroke,
@@ -639,6 +638,11 @@ impl QueryTab {
         let action: Box<dyn gpui_kit::Action> = match keystroke.key.as_str() {
             "n" if only_control => Box::new(MoveDown),
             "p" if only_control => Box::new(MoveUp),
+            // The menu only reacts to Enter, so Tab is sent as Enter.
+            "tab" if !modifiers.modified() => Box::new(Enter {
+                secondary: false,
+                shift: false,
+            }),
             _ => return false,
         };
         let editor = self.editor.read(cx);
