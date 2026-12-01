@@ -16,8 +16,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Action, Anchor, AnyElement, AsyncApp, ClipboardItem, Context, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
+    WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use sql_db::{Headers, QueryOutput, ResultSet};
 
@@ -68,6 +68,16 @@ impl QueryTab {
     ) {
         self.shown_index = index;
         self.grid_keys.reset();
+        if shown.columns.is_empty() && self.view == ResultView::Chart {
+            self.view = ResultView::Grid;
+        }
+        let same_columns = self
+            .shown_result
+            .as_ref()
+            .is_some_and(|previous| previous.columns == shown.columns);
+        if !same_columns {
+            self.chart.columns_changed();
+        }
         self.shown_result = Some(shown.clone());
         self.results.update(cx, |table, cx| {
             table.delegate_mut().set_result(shown);
@@ -76,6 +86,7 @@ impl QueryTab {
         });
         // The filter text stays while results change, so it applies to this one too.
         self.schedule_filter(cx);
+        self.refresh_chart(cx);
         cx.notify();
     }
 
@@ -125,6 +136,7 @@ impl QueryTab {
             self.schedule_filter(cx);
         }
         self.summarize_selection(cx);
+        self.refresh_chart(cx);
     }
 
     /// Adds up the selected cells off the UI thread; does nothing while the selection is unchanged.
@@ -385,7 +397,7 @@ impl QueryTab {
                     h_flex()
                         .min_w_0()
                         .gap_3()
-                        .children(match &self.selection_stats {
+                        .children(match self.selection_stats.as_ref().filter(|_| self.view == ResultView::Grid) {
                             Some(SelectionStats::Cells(summary)) => Some(
                                 div()
                                     .flex_none()
@@ -447,6 +459,13 @@ impl QueryTab {
                         .then(|| div().text_color(muted).child("loaded rows only")),
                 ),
         )
+    }
+
+    /// After a run: its result in place of the last one's messages. A chart stays up.
+    pub(super) fn leave_messages(&mut self) {
+        if self.view == ResultView::Messages {
+            self.view = ResultView::Grid;
+        }
     }
 
     pub(super) fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -535,22 +554,37 @@ impl QueryTab {
                     div()
                         .flex_1()
                         .min_h_0()
-                        // The rows on screen are the previous run's until this one ends.
-                        .when(self.is_running(), |grid| grid.opacity(0.35))
-                        .on_action(cx.listener(|this, _: &CopySelection, window, cx| {
-                            this.copy_rows(Headers::Omit, window, cx);
-                        }))
-                        .on_action(
-                            cx.listener(|this, _: &CopySelectionWithHeaders, window, cx| {
-                                this.copy_rows(Headers::Include, window, cx);
-                            }),
-                        )
-                        .child(DataTable::new(&self.results).stripe(true).bordered(false)),
+                        // What is on screen is the previous run's until this one ends.
+                        .when(self.is_running(), |body| body.opacity(0.35))
+                        .child(match self.view {
+                            ResultView::Chart => self.render_chart(cx),
+                            ResultView::Grid | ResultView::Messages => self.render_grid(cx),
+                        }),
                 )
-                .children(self.render_column_stats(cx))
                 .children(self.render_results_footer(cx))
                 .into_any_element(),
         }
+    }
+
+    fn render_grid(&self, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .size_full()
+            .on_action(cx.listener(|this, _: &CopySelection, window, cx| {
+                this.copy_rows(Headers::Omit, window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &CopySelectionWithHeaders, window, cx| {
+                    this.copy_rows(Headers::Include, window, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(DataTable::new(&self.results).stripe(true).bordered(false)),
+            )
+            .children(self.render_column_stats(cx))
+            .into_any_element()
     }
 
     /// Above the grid: a tab per result set and one for messages, the row count and Export.
@@ -560,18 +594,37 @@ impl QueryTab {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let result_count = output.result_sets.len();
-        let mut tabs: Vec<Tab> = (1..=result_count)
-            .map(|number| {
-                if result_count == 1 {
-                    Tab::new().label("Result")
+        let charted = self
+            .shown_result
+            .as_ref()
+            .is_some_and(|result| !result.columns.is_empty());
+        let mut views: Vec<(SharedString, SwitcherView)> = (0..result_count)
+            .map(|index| {
+                let label = if result_count == 1 {
+                    "Result".into()
                 } else {
-                    Tab::new().label(format!("Result {number}"))
-                }
+                    format!("Result {}", index + 1).into()
+                };
+                (label, SwitcherView::Result(index))
             })
             .collect();
-        if !output.messages.is_empty() {
-            tabs.push(Tab::new().label(format!("Messages · {}", output.messages.len())));
+        if charted {
+            views.push(("Chart".into(), SwitcherView::Chart));
         }
+        if !output.messages.is_empty() {
+            let label = format!("Messages · {}", output.messages.len());
+            views.push((label.into(), SwitcherView::Messages));
+        }
+        let shown = match self.view {
+            ResultView::Grid => SwitcherView::Result(self.shown_index),
+            ResultView::Chart => SwitcherView::Chart,
+            ResultView::Messages => SwitcherView::Messages,
+        };
+        let selected = views.iter().position(|(_, view)| *view == shown);
+        let tabs: Vec<Tab> = views
+            .iter()
+            .map(|(label, _)| Tab::new().label(label.clone()))
+            .collect();
         if tabs.is_empty() {
             return div().into_any_element();
         }
@@ -589,17 +642,16 @@ impl QueryTab {
             .small()
             .w_full()
             .px_2()
-            .selected_index(if self.view == ResultView::Messages {
-                result_count
-            } else {
-                self.shown_index
-            })
+            .selected_index(selected.unwrap_or_default())
             .on_click(cx.listener(move |this, index: &usize, _, cx| {
-                if *index < result_count {
-                    this.select_result_set(*index, cx);
-                } else {
-                    this.view = ResultView::Messages;
-                    cx.notify();
+                match views.get(*index).map(|(_, view)| *view) {
+                    Some(SwitcherView::Result(index)) => this.select_result_set(index, cx),
+                    Some(SwitcherView::Chart) => this.show_chart(cx),
+                    Some(SwitcherView::Messages) => {
+                        this.view = ResultView::Messages;
+                        cx.notify();
+                    }
+                    None => {}
                 }
             }))
             .children(tabs)
@@ -613,6 +665,14 @@ impl QueryTab {
             )
             .into_any_element()
     }
+}
+
+/// A tab above the results.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SwitcherView {
+    Result(usize),
+    Chart,
+    Messages,
 }
 
 fn export_menu(cx: &mut Context<QueryTab>) -> impl IntoElement + use<> {

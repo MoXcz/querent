@@ -2,6 +2,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod cell_stats;
+mod chart_data;
+mod chart_plot;
 mod column_menu;
 mod command_palette;
 mod connection_form;

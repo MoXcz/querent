@@ -39,6 +39,7 @@ use crate::settings::{self, SettingsStore};
 use crate::sql_language::{SqlCompletions, SqlHover, TabTarget};
 use crate::tokio_bridge;
 
+mod chart;
 mod files;
 pub use files::{FileText, read_sql_file};
 mod language;
@@ -170,6 +171,7 @@ impl EventEmitter<TabEvent> for QueryTab {}
 enum ResultView {
     #[default]
     Grid,
+    Chart,
     Messages,
 }
 
@@ -207,6 +209,7 @@ pub struct QueryTab {
     shown_index: usize,
     /// What the results window shows.
     view: ResultView,
+    chart: chart::ChartState,
     /// Takes the focus when the results window shows no grid.
     results_focus: FocusHandle,
     grid_keys: GridKeys,
@@ -323,6 +326,7 @@ impl QueryTab {
             shown_result: None,
             shown_index: 0,
             view: ResultView::default(),
+            chart: chart::ChartState::default(),
             results_focus: cx.focus_handle(),
             grid_keys: GridKeys::default(),
             last_window: TabWindow::default(),
@@ -1134,7 +1138,7 @@ impl QueryTab {
                 }
                 // The last result set is usually the one the batch was written for.
                 let last = output.result_sets.len().saturating_sub(1);
-                self.view = ResultView::Grid;
+                self.leave_messages();
                 self.show_result_set(&output, last, cx);
                 QueryState::Done {
                     output,

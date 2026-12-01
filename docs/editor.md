@@ -32,6 +32,20 @@ Above the grid sit a tab per result set, Messages, the row count, and an Export 
 
 The exports and "Copy all rows" write the rows the grid shows, in its order. Copied cells and rows are tab-separated, so they paste into Excel or Google Sheets one value per cell. In the grid, `Ctrl+Shift+C` copies; it cancels a running query everywhere else in the tab.
 
+### Chart
+
+The **Chart** tab draws the rows the grid shows, so filters apply to it. Auto picks the chart and its columns: a line over dates, bars over categories, dots over numbers. The menus change one part at a time.
+
+| Menu | Picks |
+| --- | --- |
+| Chart | Auto, Bar, Line, Area, Scatter or Pie |
+| X | the column along the axis, or the pie's slices |
+| Y | the number measured, or Rows to count them |
+| Sum | how the rows that share an X combine: Sum, Average, Count, Min or Max |
+| Split | a column whose values each get a series |
+
+A scatter chart draws each row and combines nothing. What a chart leaves out or merges is said next to its title: up to 8 series, 100 categories, 1,500 points on a line and 4,000 dots, and loaded rows only when the row limit cut the result.
+
 ### Errors
 
 When the server reports where a statement failed, the error starts with the tab's line number and a button jumps to that line. **Copy error** puts the whole message on the clipboard, and under Messages **Copy messages** copies them all. Error notifications have a **Copy** button too. SQL Server and PostgreSQL report a line for most errors; SQLite and Snowflake only for syntax errors.

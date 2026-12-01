@@ -81,7 +81,7 @@ impl QueryTab {
             }
     }
 
-    /// Keeps the keys working when the grid that has the focus gives way to an error.
+    /// Keeps the keys working when the grid that has the focus gives way to an error or a chart.
     pub(super) fn keep_results_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.grid_is_shown() && self.results.focus_handle(cx).is_focused(window) {
             let results_focus = self.results_focus.clone();

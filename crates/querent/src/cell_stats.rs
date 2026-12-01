@@ -128,7 +128,7 @@ fn shortened(value: &Value) -> SharedString {
     }
 }
 
-fn number(value: &Value) -> Option<f64> {
+pub fn number(value: &Value) -> Option<f64> {
     match value {
         #[expect(clippy::cast_precision_loss, reason = "statistics are shown rounded")]
         Value::Int(number) => Some(*number as f64),
@@ -287,7 +287,7 @@ fn parse_decimal(text: &str) -> Option<(i128, u32)> {
 }
 
 /// Up to four decimals, or scientific notation when that would hide the value.
-fn rounded(number: f64) -> String {
+pub fn rounded(number: f64) -> String {
     let magnitude = number.abs();
     if number != 0. && number.is_finite() && !(1e-4..1e15).contains(&magnitude) {
         return format!("{number:.4e}");
