@@ -45,11 +45,40 @@ pub enum Edit {
     Redo,
 }
 
+/// Where `ctrl-w` and a second key move the focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowMove {
+    Left,
+    Down,
+    Up,
+    Right,
+    Next,
+}
+
+impl WindowMove {
+    /// The move of the key after `ctrl-w`, which may itself be held with ctrl.
+    #[must_use]
+    pub fn for_key(key: Key) -> Option<Self> {
+        let (Key::Char(character) | Key::Ctrl(character)) = key else {
+            return None;
+        };
+        match character {
+            'h' => Some(Self::Left),
+            'j' => Some(Self::Down),
+            'k' => Some(Self::Up),
+            'l' => Some(Self::Right),
+            'w' => Some(Self::Next),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
     /// False means the editor should handle the key as usual.
     pub handled: bool,
     pub edits: Vec<Edit>,
+    pub window: Option<WindowMove>,
 }
 
 impl Outcome {
@@ -57,6 +86,7 @@ impl Outcome {
         Self {
             handled: true,
             edits,
+            window: None,
         }
     }
 
@@ -360,10 +390,15 @@ impl Vim {
             }
             return Outcome::handled(Vec::new());
         }
-        if key == Key::Ctrl('w') {
-            // Vim's window prefix; there are no windows here, and the editor's own
-            // ctrl-w would delete a word outside insert mode.
+        if self.pending.first() == Some(&Key::Ctrl('w')) {
             self.pending.clear();
+            return Outcome {
+                window: WindowMove::for_key(key),
+                ..Outcome::handled(Vec::new())
+            };
+        }
+        if key == Key::Ctrl('w') {
+            self.pending = vec![key];
             return Outcome::handled(Vec::new());
         }
         if let Key::Ctrl(character) = key
@@ -2142,6 +2177,7 @@ mod tests {
             },
         );
         assert_eq!(normal, Outcome::handled(Vec::new()));
+        let mut vim = Vim::default();
         vim.handle_key(
             Key::Char('i'),
             Buffer {
@@ -2157,6 +2193,43 @@ mod tests {
             },
         );
         assert!(!insert.handled);
+    }
+
+    #[test]
+    fn ctrl_w_and_a_direction_move_between_windows() {
+        let mut vim = Vim::default();
+        let mut press = |keys: &[Key]| {
+            let buffer = Buffer {
+                text: "a b",
+                cursor: 2,
+            };
+            let mut outcome = Outcome::passed();
+            for key in keys {
+                outcome = vim.handle_key(*key, buffer);
+            }
+            outcome
+        };
+        let prefix = Key::Ctrl('w');
+        for (key, expected) in [
+            (Key::Char('h'), Some(WindowMove::Left)),
+            (Key::Char('j'), Some(WindowMove::Down)),
+            (Key::Ctrl('k'), Some(WindowMove::Up)),
+            (Key::Char('l'), Some(WindowMove::Right)),
+            (prefix, Some(WindowMove::Next)),
+            (Key::Char('x'), None),
+            (Key::Escape, None),
+        ] {
+            let outcome = press(&[prefix, key]);
+            assert!(outcome.handled);
+            assert_eq!((outcome.window, outcome.edits), (expected, Vec::new()));
+        }
+        // The prefix is spent: the next key is a motion again.
+        assert_eq!(press(&[Key::Char('h')]).edits, vec![caret(1)]);
+        // It also drops an unfinished command, as in vim.
+        assert_eq!(
+            press(&[Key::Char('d'), prefix, Key::Char('j')]).window,
+            Some(WindowMove::Down)
+        );
     }
 
     #[test]

@@ -14,9 +14,10 @@ use gpui_kit::component::{
     resizable_panel, v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
-    Render, SharedString, Styled as _, Subscription, Task, Window, actions, div, px,
+    Action, App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Task, Window, actions, div,
+    px,
 };
 
 use crate::command_palette::{self, OpenCommandPalette, OpenSettings};
@@ -29,13 +30,16 @@ use crate::folders;
 use crate::history::{self, HistoryEntry};
 use crate::iceberg_explorer::{IcebergEvent, IcebergExplorer};
 use crate::lsp_servers::{self, LspServers, ServerStatus};
-use crate::object_explorer::{ExplorerEvent, ObjectExplorer};
-use crate::query_tab::{ConnectionFields, FileText, QueryTab, read_sql_file};
+use crate::object_explorer::{ExplorerEvent, FocusAfterUse, ObjectExplorer};
+use crate::query_tab::{ConnectionFields, FileText, QueryTab, TabEvent, read_sql_file};
 use crate::release_notes::LastStart;
 use crate::session::{self, SavedTab, Session, SidebarView, SidebarVisibility};
+use crate::sidebar_tree::{SidebarTree, TreeStep};
 use crate::tokio_bridge;
 
 pub const WORKSPACE_CONTEXT: &str = "Workspace";
+/// The sidebar's rows while the keyboard is on them.
+pub const SIDEBAR_TREE_CONTEXT: &str = "SidebarTree";
 
 actions!(
     querent,
@@ -63,9 +67,18 @@ actions!(
         /// Add an Iceberg REST catalog to the sidebar.
         AddIcebergCatalog,
         /// Show or hide the sidebar.
-        ToggleSidebar
+        ToggleSidebar,
+        /// Open or close the sidebar row the keyboard is on.
+        ActivateTreeRow,
+        /// Go from the sidebar back to the tab.
+        LeaveSidebar
     ]
 );
+
+/// Move the keyboard along the sidebar's rows.
+#[derive(Action, Debug, Clone, PartialEq, Eq)]
+#[action(namespace = querent, no_json)]
+pub struct StepInTree(pub TreeStep);
 
 /// What to do once a file is open in a tab.
 #[derive(Debug, Clone, Copy, Default)]
@@ -80,6 +93,7 @@ struct OpenTab {
     /// Running when last observed, so the start of a run is seen once.
     was_running: bool,
     _observation: Subscription,
+    _events: Subscription,
 }
 
 pub struct Workspace {
@@ -96,6 +110,8 @@ pub struct Workspace {
     _iceberg_subscription: Subscription,
     sidebar: SidebarView,
     sidebar_visibility: SidebarVisibility,
+    sidebar_focus: FocusHandle,
+    _sidebar_blur: Subscription,
     /// "Write a query" hid the first-run screen.
     first_run_dismissed: bool,
     _connections_observation: Subscription,
@@ -129,6 +145,10 @@ impl Workspace {
         let iceberg_explorer = cx.new(|_| IcebergExplorer::new());
         let iceberg_subscription =
             cx.subscribe_in(&iceberg_explorer, window, Self::on_iceberg_event);
+        let sidebar_focus = cx.focus_handle();
+        let sidebar_blur = cx.on_blur(&sidebar_focus, window, |workspace, _, cx| {
+            workspace.each_tree(TreeCommand::Clear, cx);
+        });
         let mut workspace = Self {
             tabs: Vec::new(),
             active_index: 0,
@@ -143,6 +163,8 @@ impl Workspace {
             _iceberg_subscription: iceberg_subscription,
             sidebar: SidebarView::default(),
             sidebar_visibility: SidebarVisibility::default(),
+            sidebar_focus,
+            _sidebar_blur: sidebar_blur,
             first_run_dismissed: false,
             // The first connection ends the first-run screen.
             _connections_observation: cx
@@ -400,6 +422,51 @@ impl Workspace {
         };
         self.schedule_session_save(cx);
         cx.notify();
+    }
+
+    fn on_tab_event(
+        &mut self,
+        tab: &Entity<QueryTab>,
+        event: TabEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match (event, self.sidebar_visibility) {
+            (TabEvent::FocusSidebar | TabEvent::NextWindow, SidebarVisibility::Shown) => {
+                self.sidebar_focus.focus(window, cx);
+                self.each_tree(TreeCommand::Enter, cx);
+            }
+            (TabEvent::NextWindow, SidebarVisibility::Hidden) => {
+                tab.update(cx, |tab, cx| tab.focus_editor(window, cx));
+            }
+            (TabEvent::FocusSidebar, SidebarVisibility::Hidden) => {}
+        }
+    }
+
+    fn leave_sidebar(&mut self, _: &LeaveSidebar, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab().cloned() {
+            tab.update(cx, |tab, cx| tab.focus_last_window(window, cx));
+        }
+    }
+
+    /// Runs a keyboard command on the tree the sidebar shows; clearing reaches all of them.
+    fn each_tree(&mut self, command: TreeCommand, cx: &mut Context<Self>) {
+        let reaches = |view| self.sidebar == view || command == TreeCommand::Clear;
+        if reaches(SidebarView::Files) {
+            self.file_explorer
+                .update(cx, |tree, cx| command.run(tree, cx));
+        }
+        if reaches(SidebarView::Dbt) {
+            self.dbt_explorer
+                .update(cx, |tree, cx| command.run(tree, cx));
+        }
+        if reaches(SidebarView::Iceberg) {
+            self.iceberg_explorer
+                .update(cx, |tree, cx| command.run(tree, cx));
+        }
+        if reaches(SidebarView::Database) {
+            self.explorer.update(cx, |tree, cx| command.run(tree, cx));
+        }
     }
 
     fn find_in_folders(&mut self, _: &FindInFolders, window: &mut Window, cx: &mut Context<Self>) {
@@ -865,8 +932,9 @@ impl Workspace {
             ExplorerEvent::UseConnection {
                 connection,
                 database,
+                focus,
             } => {
-                self.use_connection_in_active_tab(connection, window, cx);
+                self.use_connection_in_active_tab(connection, *focus, window, cx);
                 if let (Some(database), Some(tab)) = (database, self.active_tab().cloned()) {
                     tab.update(cx, |tab, cx| tab.set_database(database, window, cx));
                 }
@@ -926,13 +994,18 @@ impl Workspace {
     fn use_connection_in_active_tab(
         &mut self,
         name: &SharedString,
+        focus: FocusAfterUse,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(tab) = self.active_tab().cloned() {
             tab.update(cx, |tab, cx| tab.use_connection(name, window, cx));
-            let editor_focus = tab.read(cx).editor_focus_handle(cx);
-            editor_focus.focus(window, cx);
+            match focus {
+                FocusAfterUse::Editor => {
+                    tab.read(cx).editor_focus_handle(cx).focus(window, cx);
+                }
+                FocusAfterUse::Sidebar => {}
+            }
         }
     }
 
@@ -988,7 +1061,12 @@ impl Workspace {
                     connections::save(cx, saved, original_name.as_deref());
                     let name = SharedString::from(name);
                     let updated = workspace.update(cx, |workspace, cx| {
-                        workspace.use_connection_in_active_tab(&name, window, cx);
+                        workspace.use_connection_in_active_tab(
+                            &name,
+                            FocusAfterUse::Editor,
+                            window,
+                            cx,
+                        );
                     });
                     if let Err(error) = updated {
                         tracing::debug!(%error, "workspace closed while the dialog was open");
@@ -1013,10 +1091,14 @@ impl Workspace {
             cx.notify();
             this.schedule_session_save(cx);
         });
+        let events = cx.subscribe_in(&view, window, |this, tab, event: &TabEvent, window, cx| {
+            this.on_tab_event(tab, *event, window, cx);
+        });
         self.tabs.push(OpenTab {
             view,
             was_running: false,
             _observation: observation,
+            _events: events,
         });
         self.activate(self.tabs.len() - 1, window, cx);
     }
@@ -1275,6 +1357,12 @@ impl Workspace {
                     }))
                     .children(tabs),
             )
+            // Beside the trees, not around them, so their filter boxes still type these keys.
+            .child(
+                div()
+                    .track_focus(&self.sidebar_focus)
+                    .key_context(SIDEBAR_TREE_CONTEXT),
+            )
             .child(div().flex_1().min_h_0().child(content))
     }
 
@@ -1461,6 +1549,13 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::find_in_folders))
             .on_action(cx.listener(Self::add_iceberg_catalog))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::leave_sidebar))
+            .on_action(cx.listener(|this, action: &StepInTree, _, cx| {
+                this.each_tree(TreeCommand::Step(action.0), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ActivateTreeRow, _, cx| {
+                this.each_tree(TreeCommand::Activate, cx);
+            }))
             .on_action(
                 cx.listener(|_, _: &crate::updater::CheckForUpdates, window, cx| {
                     crate::updater::check(true, window, cx);
@@ -1517,6 +1612,26 @@ impl Render for Workspace {
                 ),
             )
             .child(self.render_status_bar(cx))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TreeCommand {
+    /// The keyboard arrived.
+    Enter,
+    Step(TreeStep),
+    Activate,
+    Clear,
+}
+
+impl TreeCommand {
+    fn run<T: SidebarTree>(self, tree: &mut T, cx: &mut Context<T>) {
+        match self {
+            Self::Enter => tree.step(TreeStep::First, cx),
+            Self::Step(step) => tree.step(step, cx),
+            Self::Activate => tree.activate_cursor(cx),
+            Self::Clear => tree.clear_cursor(cx),
+        }
     }
 }
 

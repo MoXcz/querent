@@ -16,8 +16,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, px, uniform_list,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
+    WeakEntity, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use notify::Watcher as _;
 
@@ -25,6 +25,7 @@ use crate::folders::{self, Entry, FileOperation};
 use crate::query_tab::ConnectionFields;
 use crate::session::SavedFolder;
 use crate::settings;
+use crate::sidebar_tree::SidebarTree;
 
 const ROW_INDENT: f32 = 12.;
 /// Disk events arrive in bursts (a save is several); the tree reloads once per burst.
@@ -94,7 +95,10 @@ pub struct FileExplorer {
     requests: u64,
     latest_listing: HashMap<PathBuf, u64>,
     latest_walk: HashMap<PathBuf, u64>,
+    /// The row the keyboard is on.
+    cursor: Option<usize>,
     rows: Vec<Row>,
+    scroll: UniformListScrollHandle,
     tree_version: u64,
     rows_built_for: Option<(String, u64)>,
     watcher: Option<notify::RecommendedWatcher>,
@@ -156,7 +160,9 @@ impl FileExplorer {
             requests: 0,
             latest_listing: HashMap::new(),
             latest_walk: HashMap::new(),
+            cursor: None,
             rows: Vec::new(),
+            scroll: UniformListScrollHandle::new(),
             tree_version: 0,
             rows_built_for: None,
             watcher,
@@ -964,6 +970,9 @@ impl FileExplorer {
                     .text_sm()
                     .text_color(text_color)
                     .when(is_selected, |row| row.bg(cx.theme().selection))
+                    .when(self.cursor == Some(index), |row| {
+                        row.border_1().border_color(cx.theme().ring)
+                    })
                     .hover(|row| row.bg(cx.theme().list_hover))
                     .child(div().w(px(10.)).flex_shrink_0().child(chevron))
                     .child(div().truncate().child(row.label.clone()))
@@ -1007,6 +1016,24 @@ impl NameRequest {
                 to: path.with_file_name(name),
             },
         }
+    }
+}
+
+impl SidebarTree for FileExplorer {
+    fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn cursor(&mut self) -> &mut Option<usize> {
+        &mut self.cursor
+    }
+
+    fn scroll(&self) -> &UniformListScrollHandle {
+        &self.scroll
+    }
+
+    fn activate(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.on_row_click(row, cx);
     }
 }
 
@@ -1096,6 +1123,7 @@ impl Render for FileExplorer {
                     row_count,
                     cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
                 )
+                .track_scroll(&self.scroll)
                 .flex_1()
                 .min_h_0(),
             )

@@ -2,6 +2,7 @@
 
 pub mod completion;
 pub mod format;
+pub mod grid_keys;
 pub mod read_only;
 pub mod syntax;
 pub mod vim;

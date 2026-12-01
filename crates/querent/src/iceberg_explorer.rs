@@ -26,6 +26,8 @@ use sql_iceberg::{
 use crate::session::SavedCatalog;
 use crate::{secrets, tokio_bridge};
 
+use crate::sidebar_tree::SidebarTree;
+
 const ROW_INDENT: f32 = 12.;
 
 pub enum IcebergEvent {
@@ -150,6 +152,8 @@ pub struct IcebergExplorer {
     files: HashMap<FileKey, Listing<Arc<Vec<FileInfo>>>>,
     expanded: HashSet<TreeId>,
     selected: Option<TreeId>,
+    /// The row the keyboard is on.
+    cursor: Option<usize>,
     rows: Vec<Row>,
     needs: Vec<Need>,
     tree_version: u64,
@@ -187,6 +191,7 @@ impl IcebergExplorer {
             files: HashMap::new(),
             expanded: HashSet::new(),
             selected: None,
+            cursor: None,
             rows: Vec::new(),
             needs: Vec::new(),
             tree_version: 0,
@@ -1545,6 +1550,9 @@ impl IcebergExplorer {
                     .text_sm()
                     .text_color(text_color)
                     .when(is_selected, |row| row.bg(cx.theme().selection))
+                    .when(self.cursor == Some(index), |row| {
+                        row.border_1().border_color(cx.theme().ring)
+                    })
                     .hover(|row| row.bg(cx.theme().list_hover))
                     .child(div().w(px(10.)).flex_shrink_0().child(chevron))
                     .child(div().flex_shrink_0().max_w_full().truncate().child(row.label.clone()))
@@ -1594,6 +1602,24 @@ impl IcebergExplorer {
                 Some(element)
             })
             .collect()
+    }
+}
+
+impl SidebarTree for IcebergExplorer {
+    fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn cursor(&mut self) -> &mut Option<usize> {
+        &mut self.cursor
+    }
+
+    fn scroll(&self) -> &UniformListScrollHandle {
+        &self.scroll
+    }
+
+    fn activate(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.on_row_click(row, cx);
     }
 }
 

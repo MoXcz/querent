@@ -23,6 +23,8 @@ use gpui_kit::{
 use notify::Watcher as _;
 use sql_dbt::{Direction, Node, Project, ResourceType, SqlOrigin};
 
+use crate::sidebar_tree::SidebarTree;
+
 const ROW_INDENT: f32 = 12.;
 /// The lineage panel keeps one height, so moving through it never shifts the tree.
 const LINEAGE_HEIGHT: f32 = 240.;
@@ -129,6 +131,8 @@ pub struct DbtExplorer {
     filter_input: Entity<InputState>,
     expanded: HashSet<TreeId>,
     selected: Option<TreeId>,
+    /// The row the keyboard is on.
+    cursor: Option<usize>,
     rows: Vec<Row>,
     tree_version: u64,
     rows_built_for: Option<(String, u64)>,
@@ -213,6 +217,7 @@ impl DbtExplorer {
             filter_input,
             expanded: HashSet::new(),
             selected: None,
+            cursor: None,
             rows: Vec::new(),
             tree_version: 0,
             rows_built_for: None,
@@ -1228,6 +1233,9 @@ impl DbtExplorer {
                     .text_sm()
                     .text_color(text_color)
                     .when(is_selected, |row| row.bg(cx.theme().selection))
+                    .when(self.cursor == Some(index), |row| {
+                        row.border_1().border_color(cx.theme().ring)
+                    })
                     .hover(|row| row.bg(cx.theme().list_hover))
                     .child(div().w(px(10.)).flex_shrink_0().child(chevron))
                     .child(div().flex_shrink_0().max_w_full().truncate().child(row.label.clone()))
@@ -1278,6 +1286,24 @@ impl DbtExplorer {
                 Some(element)
             })
             .collect()
+    }
+}
+
+impl SidebarTree for DbtExplorer {
+    fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn cursor(&mut self) -> &mut Option<usize> {
+        &mut self.cursor
+    }
+
+    fn scroll(&self) -> &UniformListScrollHandle {
+        &self.scroll
+    }
+
+    fn activate(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.on_row_click(row, &ClickEvent::default(), cx);
     }
 }
 

@@ -18,11 +18,12 @@ use gpui_kit::component::{
     v_flex, v_resizable,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Task, Window, actions, div, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
+    Hsla, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Task, Window, actions, div, px,
 };
 use sql_db::{CancelHandle, Connection, ConnectionConfig, QueryError, QueryOutput, ResultSet};
+use sql_text::grid_keys::GridKeys;
 use sql_text::vim::{Buffer, Edit, Key, Mode, Vim};
 use tokio::sync::Mutex;
 
@@ -43,7 +44,7 @@ pub use files::{FileText, read_sql_file};
 mod language;
 mod results;
 mod windows;
-use windows::end_block_cursor;
+use windows::{TabWindow, end_block_cursor};
 
 actions!(
     querent,
@@ -155,6 +156,23 @@ pub struct RunStatus {
 
 type ConnectionSelect = SelectState<Vec<SharedString>>;
 
+/// What a tab asks of the workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabEvent {
+    FocusSidebar,
+    /// The sidebar when it is shown, else the editor.
+    NextWindow,
+}
+
+impl EventEmitter<TabEvent> for QueryTab {}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum ResultView {
+    #[default]
+    Grid,
+    Messages,
+}
+
 /// Where vim's block goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum BlockCursor {
@@ -187,8 +205,13 @@ pub struct QueryTab {
     shown_result: Option<Arc<ResultSet>>,
     /// Which result set of the last run the grid shows.
     shown_index: usize,
-    /// The grid shows the run's messages instead of a result set.
-    show_messages: bool,
+    /// What the results window shows.
+    view: ResultView,
+    /// Takes the focus when the results window shows no grid.
+    results_focus: FocusHandle,
+    grid_keys: GridKeys,
+    /// The window the focus left for the sidebar.
+    last_window: TabWindow,
     /// Text a row must contain to stay in the grid.
     filter_input: Entity<InputState>,
     /// Pending filter pass; replacing it restarts the delay.
@@ -248,26 +271,13 @@ impl QueryTab {
             SelectState::new(names, selected, window, cx)
         });
         let database_select = new_database_select(fields.database, window, cx);
-        let editor = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language("sql".to_owned())
-                .line_number(true)
-                .soft_wrap(false)
-                .placeholder("select top 100 * from ...")
-        });
         let document = language::tab_document(number);
         let target = TabTarget {
             connection: connection_select.downgrade(),
             database: database_select.downgrade(),
             document: document.clone(),
         };
-        editor.update(cx, |editor, _| {
-            let lsp = editor.lsp_mut();
-            lsp.completion_provider = Some(std::rc::Rc::new(SqlCompletions {
-                target: target.clone(),
-            }));
-            lsp.hover_provider = Some(std::rc::Rc::new(SqlHover { target }));
-        });
+        let editor = new_editor(target, window, cx);
         let results = cx.new(|cx| ResultsTable::new_grid(window, cx));
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter rows"));
         let vim_interceptor = Self::intercept_vim_keys(cx);
@@ -288,11 +298,7 @@ impl QueryTab {
             cx.observe_global::<SettingsStore>(Self::update_block_cursor),
             // Server diagnostics arrive on their own schedule.
             cx.observe_global::<LspServers>(Self::on_servers_changed),
-            cx.subscribe(&filter_input, |this, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.schedule_filter(cx);
-                }
-            }),
+            cx.subscribe_in(&filter_input, window, Self::on_filter_input),
             cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.on_text_changed(cx);
@@ -316,7 +322,10 @@ impl QueryTab {
             ran_lines: None,
             shown_result: None,
             shown_index: 0,
-            show_messages: false,
+            view: ResultView::default(),
+            results_focus: cx.focus_handle(),
+            grid_keys: GridKeys::default(),
+            last_window: TabWindow::default(),
             filter_input,
             filter_task: None,
             selection_stats: None,
@@ -344,6 +353,20 @@ impl QueryTab {
         }
     }
 
+    fn on_filter_input(
+        &mut self,
+        _: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => self.schedule_filter(cx),
+            InputEvent::PressEnter { .. } => self.focus_results(window, cx),
+            InputEvent::Focus | InputEvent::Blur => {}
+        }
+    }
+
     fn on_text_changed(&mut self, cx: &mut Context<Self>) {
         self.schedule_syntax_check(cx);
         self.refresh_modified(cx);
@@ -363,6 +386,7 @@ impl QueryTab {
                 let handled = tab.update(cx, |tab, cx| {
                     tab.handle_menu_keystroke(&event.keystroke, window, cx)
                         || tab.handle_vim_keystroke(&event.keystroke, window, cx)
+                        || tab.handle_grid_keystroke(&event.keystroke, window, cx)
                 });
                 if handled {
                     cx.stop_propagation();
@@ -513,7 +537,7 @@ impl QueryTab {
             result_sets: vec![Arc::new(result)],
             ..QueryOutput::default()
         };
-        self.show_messages = false;
+        self.view = ResultView::Grid;
         self.ran_lines = None;
         self.last_run = None;
         self.show_result_set(&output, 0, cx);
@@ -585,6 +609,9 @@ impl QueryTab {
     pub fn vim_status(&self, cx: &App) -> Option<String> {
         if !settings::get(cx).vim_mode {
             return None;
+        }
+        if let Some(label) = self.grid_mode_label() {
+            return Some(label.to_owned());
         }
         let pending = self.vim.pending_text();
         Some(if pending.is_empty() {
@@ -726,6 +753,9 @@ impl QueryTab {
                 }
             });
             self.update_block_cursor(cx);
+            if let Some(target) = outcome.window {
+                self.move_window(TabWindow::Editor, target, window, cx);
+            }
             cx.notify();
         }
         outcome.handled
@@ -1104,7 +1134,7 @@ impl QueryTab {
                 }
                 // The last result set is usually the one the batch was written for.
                 let last = output.result_sets.len().saturating_sub(1);
-                self.show_messages = false;
+                self.view = ResultView::Grid;
                 self.show_result_set(&output, last, cx);
                 QueryState::Done {
                     output,
@@ -1144,7 +1174,7 @@ impl QueryTab {
                     output.messages.push(message);
                     let last = output.result_sets.len().saturating_sub(1);
                     self.show_result_set(&output, last, cx);
-                    self.show_messages = true;
+                    self.view = ResultView::Messages;
                     QueryState::Done {
                         output,
                         elapsed,
@@ -1460,7 +1490,8 @@ impl Focusable for QueryTab {
 }
 
 impl Render for QueryTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_results_focus(window, cx);
         v_flex()
             .size_full()
             .key_context(KEY_CONTEXT)
@@ -1478,6 +1509,7 @@ impl Render for QueryTab {
             .on_action(cx.listener(Self::copy_selection_or_line))
             .on_action(cx.listener(Self::cut_selection_or_line))
             .on_action(cx.listener(Self::paste_selection_or_line))
+            .on_action(cx.listener(Self::on_move_in_grid))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.render_toolbar(cx))
@@ -1497,7 +1529,18 @@ impl Render for QueryTab {
                                     ),
                             ),
                         )
-                        .child(resizable_panel().child(self.render_results(cx))),
+                        .child(
+                            resizable_panel().child(
+                                div()
+                                    .size_full()
+                                    .track_focus(&self.results_focus)
+                                    // A click starts over, as it does in vim.
+                                    .capture_any_mouse_down(
+                                        cx.listener(|this, _, _, _| this.grid_keys.reset()),
+                                    )
+                                    .child(self.render_results(cx)),
+                            ),
+                        ),
                 ),
             )
     }
@@ -1512,6 +1555,26 @@ fn left_transaction_open(outcome: &QueryOutcome) -> bool {
         }
         Ok(Err(_)) | Err(_) => false,
     }
+}
+
+fn new_editor(
+    target: TabTarget,
+    window: &mut Window,
+    cx: &mut Context<QueryTab>,
+) -> Entity<EditorState> {
+    cx.new(|cx| {
+        let mut editor = EditorState::new(window, cx)
+            .language("sql".to_owned())
+            .line_number(true)
+            .soft_wrap(false)
+            .placeholder("select top 100 * from ...");
+        let lsp = editor.lsp_mut();
+        lsp.completion_provider = Some(std::rc::Rc::new(SqlCompletions {
+            target: target.clone(),
+        }));
+        lsp.hover_provider = Some(std::rc::Rc::new(SqlHover { target }));
+        editor
+    })
 }
 
 fn new_database_select(

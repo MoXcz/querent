@@ -17,6 +17,7 @@ Above the grid sit a tab per result set, Messages, the row count, and an Export 
 
 | To | Do |
 | --- | --- |
+| Move with the keyboard | arrow keys, or vim keys ([Vim](vim.md#results-grid)) |
 | Keep only matching rows | type in "Filter rows" under the grid |
 | Sort | click the button that shows in a column's header and pick ascending or descending (NULL first, numbers by value); pick it again to undo |
 | Keep only some values of a column | click the same button, tick the values and press Apply (after a search, Apply keeps only the ticked matches); a mark in the header shows the filter. A new run clears it |

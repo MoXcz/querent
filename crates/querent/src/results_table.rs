@@ -4,15 +4,17 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled, TextAlign, Window, actions, div,
-    prelude::FluentBuilder as _, px,
+    Action, App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, TextAlign, Window,
+    actions, div, prelude::FluentBuilder as _, px,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sql_db::{Headers, ResultSet, Value};
+
+use sql_text::grid_keys::{GridMotion, grid_target};
 
 use crate::column_menu::{COLUMN_HEADER_GROUP, ColumnFilter, ColumnMenu, ColumnMenuButton};
 use crate::themes::BASE_FONT_SIZE;
@@ -74,6 +76,24 @@ impl CellRange {
     }
 }
 
+/// What a move of the keyboard's cell selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridSelect {
+    Cell,
+    /// From the cell the selection started on.
+    Extend,
+    /// Whole rows from the one the selection started on.
+    Rows,
+}
+
+/// Move the grid's cell from the keyboard.
+#[derive(Action, Debug, Clone, PartialEq, Eq)]
+#[action(namespace = querent, no_json)]
+pub struct MoveInGrid {
+    pub motion: GridMotion,
+    pub select: GridSelect,
+}
+
 /// Selected cells with what it takes to read them away from the grid.
 pub struct SelectedCells {
     pub range: CellRange,
@@ -133,6 +153,8 @@ pub struct ResultsTable {
     order: Option<Arc<Vec<usize>>>,
     /// Cells picked by pressing, dragging and Shift-clicking in the grid.
     cells: Option<CellRange>,
+    /// The column the keyboard was on before it selected whole rows.
+    column_before_rows: Option<usize>,
     /// The left button went down on a cell and has not been seen released.
     dragging: bool,
 }
@@ -251,6 +273,10 @@ impl ResultsTable {
     pub fn clear_column_filters(&mut self) {
         self.column_filters.clear();
         self.column_filters_revision += 1;
+    }
+
+    pub fn column_menu_is_open(&self) -> bool {
+        self.column_menu.is_some()
     }
 
     pub fn close_column_menu(&mut self) {
@@ -410,11 +436,13 @@ impl ResultsTable {
 
     fn clear_selected(&mut self) {
         self.cells = None;
+        self.column_before_rows = None;
         self.dragging = false;
     }
 
     /// A left press on a cell starts a selection there, or with Shift stretches the current one.
     fn press_cell(&mut self, row: usize, column: usize, extend: bool) {
+        self.column_before_rows = None;
         self.cells = Some(match self.cells {
             Some(range) if extend => CellRange {
                 focus: (row, column),
@@ -439,6 +467,63 @@ impl ResultsTable {
         let changed = range.focus != (row, column);
         range.focus = (row, column);
         changed
+    }
+
+    /// Moves the cell the keyboard is on, with `page` rows on screen, and returns where it landed.
+    pub fn move_cursor(
+        &mut self,
+        motion: GridMotion,
+        select: GridSelect,
+        page: usize,
+    ) -> Option<(usize, usize)> {
+        let size = (self.shown_count(), self.result.columns.len());
+        self.ensure_cursor();
+        let range = self.cells?;
+        let target = grid_target(range.focus, size, page, motion)?;
+        self.cells = Some(match select {
+            GridSelect::Cell => CellRange {
+                anchor: target,
+                focus: target,
+            },
+            GridSelect::Extend => CellRange {
+                focus: target,
+                ..range
+            },
+            GridSelect::Rows => CellRange {
+                anchor: (range.anchor.0, 0),
+                focus: (target.0, size.1 - 1),
+            },
+        });
+        self.dragging = false;
+        Some(target)
+    }
+
+    /// Puts the keyboard on the first cell when it is on none.
+    pub fn ensure_cursor(&mut self) {
+        if self.cells.is_none() && self.shown_count() > 0 && !self.result.columns.is_empty() {
+            self.cells = Some(CellRange {
+                anchor: (0, 0),
+                focus: (0, 0),
+            });
+        }
+    }
+
+    pub fn select_cursor_row(&mut self) {
+        if let Some(range) = self.cells {
+            self.press_row(range.focus.0, false);
+            self.column_before_rows = Some(range.focus.1);
+            self.dragging = false;
+        }
+    }
+
+    /// Back to one cell, where the selection started.
+    pub fn collapse_selection(&mut self) {
+        if let Some(range) = &mut self.cells {
+            if let Some(column) = self.column_before_rows.take() {
+                range.anchor.1 = column;
+            }
+            range.focus = range.anchor;
+        }
     }
 
     /// The selection, unless it is a single cell with nothing to add up.
@@ -973,6 +1058,54 @@ mod tests {
         assert_eq!(
             table.copy_selected(Headers::Omit),
             CopiedRows::Text("3\t\"c\td\"\n2\t\n".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_keyboard_moves_and_extends_the_selection() {
+        let column = |name: &str| sql_db::Column {
+            name: name.to_owned(),
+            type_name: "int".to_owned(),
+        };
+        let mut table = ResultsTable::default();
+        let go = |table: &mut ResultsTable, motion, select| table.move_cursor(motion, select, 10);
+        assert_eq!(go(&mut table, GridMotion::Down(1), GridSelect::Cell), None);
+        table.set_result(Arc::new(ResultSet::new(
+            vec![column("a"), column("b")],
+            (0..5)
+                .map(|row| vec![Value::Int(row), Value::Int(row * 10)])
+                .collect(),
+        )));
+        table.ensure_cursor();
+        assert_eq!(
+            go(&mut table, GridMotion::Down(1), GridSelect::Cell),
+            Some((1, 0))
+        );
+        go(&mut table, GridMotion::Right(1), GridSelect::Extend);
+        go(&mut table, GridMotion::Down(1), GridSelect::Extend);
+        assert_eq!(
+            table.copy_selected(Headers::Omit),
+            CopiedRows::Text("1\t10\n2\t20\n".to_owned())
+        );
+        table.collapse_selection();
+        assert_eq!(
+            table.copy_selected(Headers::Omit),
+            CopiedRows::Text("1\n".to_owned())
+        );
+        table.select_cursor_row();
+        go(&mut table, GridMotion::LastRow, GridSelect::Rows);
+        assert_eq!(
+            table.copy_selected(Headers::Omit),
+            CopiedRows::Text("1\t10\n2\t20\n3\t30\n4\t40\n".to_owned())
+        );
+        table.collapse_selection();
+        go(&mut table, GridMotion::Right(1), GridSelect::Cell);
+        table.select_cursor_row();
+        table.collapse_selection();
+        assert_eq!(
+            table.copy_selected(Headers::Omit),
+            CopiedRows::Text("10\n".to_owned()),
+            "the column is kept"
         );
     }
 

@@ -24,15 +24,24 @@ use tokio::sync::Mutex;
 use crate::connections::{self, ConnectionStore, SavedConnection};
 use crate::schema_cache::{self, CatalogConnection, CatalogWork};
 use crate::settings;
+use crate::sidebar_tree::SidebarTree;
 use crate::tokio_bridge;
 
 const ROW_INDENT: f32 = 12.;
 const SELECT_TOP_ROWS: usize = 1000;
 
+/// Where the keyboard goes once a connection is picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusAfterUse {
+    Editor,
+    Sidebar,
+}
+
 pub enum ExplorerEvent {
     UseConnection {
         connection: SharedString,
         database: Option<SharedString>,
+        focus: FocusAfterUse,
     },
     OpenQuery {
         connection: SharedString,
@@ -144,6 +153,8 @@ pub struct ObjectExplorer {
     catalog_connections: HashMap<SharedString, CatalogConnection>,
     /// Bumped when the connections change, so a load that started before is ignored.
     generation: u64,
+    /// The row the keyboard is on.
+    cursor: Option<usize>,
     rows: Vec<Row>,
     /// Bumped when what the tree shows changes; the rows are rebuilt only then.
     tree_version: u64,
@@ -175,6 +186,7 @@ impl ObjectExplorer {
             columns: HashMap::new(),
             catalog_connections: HashMap::new(),
             generation: 0,
+            cursor: None,
             rows: Vec::new(),
             tree_version: 0,
             rows_built_for: None,
@@ -574,6 +586,11 @@ impl ObjectExplorer {
             cx.emit(ExplorerEvent::UseConnection {
                 connection: connection.clone(),
                 database: None,
+                focus: if event.is_keyboard() {
+                    FocusAfterUse::Sidebar
+                } else {
+                    FocusAfterUse::Editor
+                },
             });
         }
         if row.expanded.is_some() {
@@ -826,6 +843,7 @@ impl ObjectExplorer {
                         cx.emit(ExplorerEvent::UseConnection {
                             connection: use_here.0.clone(),
                             database: Some(use_here.1.clone()),
+                            focus: FocusAfterUse::Editor,
                         });
                     }),
                 ))
@@ -911,6 +929,9 @@ impl ObjectExplorer {
                     .text_sm()
                     .text_color(text_color)
                     .when(is_selected, |row| row.bg(cx.theme().selection))
+                    .when(self.cursor == Some(index), |row| {
+                        row.border_1().border_color(cx.theme().ring)
+                    })
                     .hover(|row| row.bg(cx.theme().list_hover))
                     .child(div().w(px(10.)).flex_shrink_0().child(chevron))
                     .child(div().truncate().child(row.label.clone()))
@@ -937,6 +958,24 @@ impl ObjectExplorer {
                 Some(element)
             })
             .collect()
+    }
+}
+
+impl SidebarTree for ObjectExplorer {
+    fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn cursor(&mut self) -> &mut Option<usize> {
+        &mut self.cursor
+    }
+
+    fn scroll(&self) -> &UniformListScrollHandle {
+        &self.scroll
+    }
+
+    fn activate(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.on_row_click(row, &ClickEvent::default(), cx);
     }
 }
 

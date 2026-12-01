@@ -22,6 +22,7 @@ mod schema_cache;
 mod secrets;
 mod session;
 mod settings;
+mod sidebar_tree;
 mod sign_in;
 mod sql_language;
 mod themes;
@@ -35,6 +36,7 @@ use gpui_kit::{
     App, AppContext as _, AssetSource, Bounds, KeyBinding, SharedString, WindowBounds,
     WindowOptions, px, size,
 };
+use sql_text::grid_keys::GridMotion;
 use tracing_subscriber::EnvFilter;
 
 use crate::command_palette::{OpenCommandPalette, OpenSettings};
@@ -42,10 +44,12 @@ use crate::query_tab::{
     CancelQuery, CopySelectionOrLine, CutSelectionOrLine, ExportCsv, FormatSql,
     PasteSelectionOrLine, RunAll, RunQuery, SaveFile, SaveFileAs, ToggleVimMode,
 };
-use crate::results_table::{CopySelection, CopySelectionWithHeaders};
+use crate::results_table::{CopySelection, CopySelectionWithHeaders, GridSelect, MoveInGrid};
+use crate::sidebar_tree::TreeStep;
 use crate::workspace::{
-    CloseTab, FindInFolders, NewTab, NextTab, OpenFile, OpenFolder, PreviousTab, ReopenClosedTab,
-    ShowHistory, ToggleSidebar, WORKSPACE_CONTEXT, Workspace,
+    ActivateTreeRow, CloseTab, FindInFolders, LeaveSidebar, NewTab, NextTab, OpenFile, OpenFolder,
+    PreviousTab, ReopenClosedTab, SIDEBAR_TREE_CONTEXT, ShowHistory, StepInTree, ToggleSidebar,
+    WORKSPACE_CONTEXT, Workspace,
 };
 
 const KEY_CONTEXT: &str = "SqlEditor";
@@ -163,6 +167,8 @@ fn bind_keys(cx: &mut App) {
     } else {
         ("ctrl-c", "ctrl-shift-c", "ctrl-x", "ctrl-v")
     };
+    cx.bind_keys(grid_bindings());
+    cx.bind_keys(sidebar_bindings());
     // Registered after `gpui_kit::init` so these win over the editor's own ctrl-enter.
     cx.bind_keys([
         KeyBinding::new(run, RunQuery, Some(KEY_CONTEXT)),
@@ -207,6 +213,72 @@ fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// Arrow keys and the like in the results grid; the grid's vim keys are a state machine.
+fn grid_bindings() -> Vec<KeyBinding> {
+    let (first_row, extend_to_first_row, last_row, extend_to_last_row) =
+        if cfg!(target_os = "macos") {
+            ("cmd-home", "cmd-shift-home", "cmd-end", "cmd-shift-end")
+        } else {
+            ("ctrl-home", "ctrl-shift-home", "ctrl-end", "ctrl-shift-end")
+        };
+    let moves = [
+        ("left", "shift-left", GridMotion::Left(1)),
+        ("right", "shift-right", GridMotion::Right(1)),
+        ("up", "shift-up", GridMotion::Up(1)),
+        ("down", "shift-down", GridMotion::Down(1)),
+        ("home", "shift-home", GridMotion::FirstColumn),
+        ("end", "shift-end", GridMotion::LastColumn),
+        ("pageup", "shift-pageup", GridMotion::PageUp),
+        ("pagedown", "shift-pagedown", GridMotion::PageDown),
+        (first_row, extend_to_first_row, GridMotion::FirstRow),
+        (last_row, extend_to_last_row, GridMotion::LastRow),
+    ];
+    moves
+        .into_iter()
+        .flat_map(|(key, extending_key, motion)| {
+            [(key, GridSelect::Cell), (extending_key, GridSelect::Extend)].map(|(key, select)| {
+                KeyBinding::new(key, MoveInGrid { motion, select }, Some(GRID_CONTEXT))
+            })
+        })
+        .collect()
+}
+
+fn sidebar_bindings() -> Vec<KeyBinding> {
+    let context = Some(SIDEBAR_TREE_CONTEXT);
+    let steps = [
+        ("j", TreeStep::Next),
+        ("down", TreeStep::Next),
+        ("k", TreeStep::Previous),
+        ("up", TreeStep::Previous),
+        ("ctrl-d", TreeStep::HalfPageDown),
+        ("ctrl-u", TreeStep::HalfPageUp),
+        ("g g", TreeStep::First),
+        ("shift-g", TreeStep::Last),
+    ];
+    let activate = ["enter", "space", "o"];
+    let leave = [
+        "escape",
+        "ctrl-w l",
+        "ctrl-w ctrl-l",
+        "ctrl-w w",
+        "ctrl-w ctrl-w",
+    ];
+    steps
+        .into_iter()
+        .map(|(key, step)| KeyBinding::new(key, StepInTree(step), context))
+        .chain(
+            activate
+                .into_iter()
+                .map(|key| KeyBinding::new(key, ActivateTreeRow, context)),
+        )
+        .chain(
+            leave
+                .into_iter()
+                .map(|key| KeyBinding::new(key, LeaveSidebar, context)),
+        )
+        .collect()
+}
+
 fn open_main_window(cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -223,5 +295,17 @@ fn open_main_window(cx: &mut App) {
     if let Err(error) = opened {
         tracing::error!(%error, "failed to open window");
         cx.quit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// gpui panics on a keystroke it cannot parse, which would stop the app at startup.
+    #[test]
+    fn the_grid_and_sidebar_keys_parse() {
+        assert_eq!(grid_bindings().len(), 20);
+        assert!(!sidebar_bindings().is_empty());
     }
 }

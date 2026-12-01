@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use sql_db::{Headers, QueryOutput, ResultSet};
 
-use super::{CancelQuery, ExportCsv, ExportJson, QueryState, QueryTab};
+use super::{CancelQuery, ExportCsv, ExportJson, QueryState, QueryTab, ResultView};
 use crate::KEY_CONTEXT;
 use crate::cell_stats::{SelectionStats, group_digits, summarize};
 use crate::results_table::{CopiedRows, CopySelection, CopySelectionWithHeaders, matching_rows};
@@ -67,6 +67,7 @@ impl QueryTab {
         cx: &mut Context<Self>,
     ) {
         self.shown_index = index;
+        self.grid_keys.reset();
         self.shown_result = Some(shown.clone());
         self.results.update(cx, |table, cx| {
             table.delegate_mut().set_result(shown);
@@ -155,7 +156,12 @@ impl QueryTab {
     }
 
     /// Puts the selected grid cells on the clipboard as tab-separated text.
-    fn copy_rows(&mut self, headers: Headers, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn copy_rows(
+        &mut self,
+        headers: Headers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.results.read(cx).delegate().copy_selected(headers) {
             CopiedRows::Nothing => {}
             CopiedRows::TooMany(count) => window.push_notification(
@@ -184,7 +190,7 @@ impl QueryTab {
     }
 
     pub(super) fn select_result_set(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.show_messages = false;
+        self.view = ResultView::Grid;
         let QueryState::Done { output, .. } = &self.state else {
             return;
         };
@@ -482,7 +488,7 @@ impl QueryTab {
                 failed,
                 error_line,
                 ..
-            } if self.show_messages => v_flex()
+            } if self.view == ResultView::Messages => v_flex()
                 .size_full()
                 .child(self.render_result_switcher(output, cx))
                 .child(
@@ -572,7 +578,7 @@ impl QueryTab {
         let result = self
             .shown_result
             .as_ref()
-            .filter(|result| !self.show_messages && !result.columns.is_empty());
+            .filter(|result| self.view != ResultView::Messages && !result.columns.is_empty());
         let row_count = result.map(|result| {
             let shown = self.results.read(cx).delegate().shown_count();
             row_count_text(shown, result.rows.len())
@@ -583,7 +589,7 @@ impl QueryTab {
             .small()
             .w_full()
             .px_2()
-            .selected_index(if self.show_messages {
+            .selected_index(if self.view == ResultView::Messages {
                 result_count
             } else {
                 self.shown_index
@@ -592,7 +598,7 @@ impl QueryTab {
                 if *index < result_count {
                     this.select_result_set(*index, cx);
                 } else {
-                    this.show_messages = true;
+                    this.view = ResultView::Messages;
                     cx.notify();
                 }
             }))
