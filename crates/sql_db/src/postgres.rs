@@ -48,6 +48,8 @@ pub struct PgConfig {
     pub trust_server_certificate: bool,
     /// Rows kept per result set; the rest are skipped and the set is marked truncated.
     pub max_rows: usize,
+    /// Every transaction on every session starts read-only, so the server refuses writes.
+    pub read_only: bool,
 }
 
 impl PgConfig {
@@ -64,6 +66,7 @@ impl PgConfig {
             encryption: Encryption::Mandatory,
             trust_server_certificate: false,
             max_rows: 50_000,
+            read_only: false,
         }
     }
 
@@ -511,6 +514,9 @@ async fn open_session(config: &PgConfig, tls: &MakeTlsConnector) -> Result<Sessi
     }
     if !config.database.is_empty() {
         pg_config.dbname(&config.database);
+    }
+    if config.read_only {
+        pg_config.options("-c default_transaction_read_only=on");
     }
     let (client, mut connection) = pg_config
         .connect(tls.clone())

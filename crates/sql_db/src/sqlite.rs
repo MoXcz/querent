@@ -22,6 +22,8 @@ pub struct SqliteConfig {
     pub path: PathBuf,
     /// Rows kept per result set; the rest are skipped and the set is marked truncated.
     pub max_rows: usize,
+    /// Open the file so nothing can be written to it.
+    pub read_only: bool,
 }
 
 impl SqliteConfig {
@@ -30,6 +32,7 @@ impl SqliteConfig {
         Self {
             path: path.into(),
             max_rows: 50_000,
+            read_only: false,
         }
     }
 }
@@ -55,12 +58,15 @@ impl SqliteConnection {
     #[tracing::instrument(skip_all)]
     pub async fn connect(config: SqliteConfig) -> Result<Self, QueryError> {
         let path = config.path.clone();
+        let access = if config.read_only {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+        };
         let connection = blocking(move || {
             rusqlite::Connection::open_with_flags(
                 &path,
-                OpenFlags::SQLITE_OPEN_READ_WRITE
-                    | OpenFlags::SQLITE_OPEN_URI
-                    | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                access | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )
             .map_err(|error| QueryError::Connect(format!("{}: {error}", path.display())))
         })
@@ -463,6 +469,36 @@ mod tests {
                 ("v".to_owned(), "name".to_owned(), true),
             ]
         );
+    }
+
+    #[test]
+    fn a_read_only_open_refuses_writes() {
+        let path =
+            std::env::temp_dir().join(format!("querent-read-only-{}.db", std::process::id()));
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("create table a (id integer); insert into a values (1);")
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let (read, write) = runtime.block_on(async {
+            let config = SqliteConfig {
+                read_only: true,
+                ..SqliteConfig::new(&path)
+            };
+            let connection = SqliteConnection::connect(config).await.unwrap();
+            let mut connection = crate::Connection::Sqlite(connection);
+            let cancel = CancelHandle::new();
+            let read = connection.execute("select count(*) from a", &cancel).await;
+            let write = connection
+                .execute("insert into a values (2)", &cancel)
+                .await;
+            (read, write)
+        });
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(read.unwrap().result_sets[0].rows, [[Value::Int(1)]]);
+        assert!(write.is_err());
     }
 
     #[test]
