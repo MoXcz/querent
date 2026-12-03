@@ -51,8 +51,18 @@ const CELL_PADDING_Y: f32 = 4.;
 /// The row-number column stays this narrow; long numbers are cut off rather than widen it.
 const ROW_NUMBER_WIDTH: f32 = 32.;
 const ROW_NUMBER_PADDING_X: f32 = 4.;
-/// gpui-kit's header row height at the grid's default size, filled by the select-all corner.
-const HEADER_HEIGHT: f32 = 32.;
+/// gpui-kit's row height at the grid's default size; [`row_height`] scales it.
+const ROW_HEIGHT: f32 = 32.;
+
+/// How much larger than the theme's base size the interface is drawn.
+fn interface_scale(cx: &App) -> f32 {
+    cx.theme().font_size / px(BASE_FONT_SIZE)
+}
+
+/// The grid's row and header height at the interface size; gpui-kit's own stays 32 px.
+pub fn row_height(cx: &App) -> gpui_kit::Pixels {
+    px((ROW_HEIGHT * interface_scale(cx)).round())
+}
 
 /// A rectangle of grid cells, from the cell first pressed to the one the pointer is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -395,7 +405,7 @@ impl ResultsTable {
             .mx(px(-CELL_PADDING_X))
             .my(px(-CELL_PADDING_Y))
             .px(px(CELL_PADDING_X))
-            .h(px(HEADER_HEIGHT))
+            .h(row_height(cx))
             .gap_1()
             .hover(|header| header.bg(cx.theme().list_hover))
             .when(selected, |header| header.bg(cx.theme().selection))
@@ -630,9 +640,7 @@ impl TableDelegate for ResultsTable {
         let Some(mut column) = self.columns.get(column_index).cloned() else {
             return Column::new("missing", "");
         };
-        if data_column(column_index).is_some() {
-            column.width *= cx.theme().font_size / px(BASE_FONT_SIZE);
-        }
+        column.width *= interface_scale(cx);
         column
     }
 
@@ -650,8 +658,8 @@ impl TableDelegate for ResultsTable {
             .id("select-all")
             .mx(px(-ROW_NUMBER_PADDING_X))
             .my(px(-CELL_PADDING_Y))
-            .h(px(HEADER_HEIGHT))
-            .w(px(ROW_NUMBER_WIDTH))
+            .h(row_height(cx))
+            .w(px(ROW_NUMBER_WIDTH) * interface_scale(cx))
             .hover(|corner| corner.bg(cx.theme().list_hover))
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("Select every cell; Ctrl+C copies them")
@@ -712,7 +720,9 @@ impl TableDelegate for ResultsTable {
         let content = match self.value(row_index, column_index) {
             None | Some(Value::Null) => div().text_color(cx.theme().muted_foreground).child("NULL"),
             Some(value) => div().child(single_line(&value.to_string())),
-        };
+        }
+        // The grid's sized rows drop gpui-kit's own small text.
+        .text_sm();
         let selected = self
             .cells
             .filter(|range| range.contains(row_index, column_index));

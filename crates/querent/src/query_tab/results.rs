@@ -12,7 +12,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::DataTable;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, Size, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
     Action, Anchor, AnyElement, AsyncApp, ClipboardItem, Context, FontWeight,
@@ -26,7 +26,7 @@ use crate::KEY_CONTEXT;
 use crate::cell_stats::{SelectionStats, group_digits, summarize};
 use crate::results_table::{
     ColumnFilters, CopiedRows, CopySelection, CopySelectionWithHeaders, ShownRows, Sort,
-    matching_rows,
+    matching_rows, row_height,
 };
 
 /// Wait after the last key before the grid is filtered.
@@ -636,10 +636,12 @@ impl QueryTab {
                 }),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(DataTable::new(&self.results).stripe(true).bordered(false)),
+                div().flex_1().min_h_0().child(
+                    DataTable::new(&self.results)
+                        .stripe(true)
+                        .bordered(false)
+                        .with_size(Size::Size(row_height(cx))),
+                ),
             )
             .children(self.render_column_stats(cx))
             .into_any_element()
