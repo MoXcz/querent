@@ -8,8 +8,8 @@ use std::sync::{Mutex, PoisonError};
 use gpui_kit::App;
 use serde::{Deserialize, Serialize};
 
-use crate::connections::replace_owner_only;
 use crate::settings;
+use sql_config::files::replace_owner_only;
 
 const SESSION_FILE: &str = "session.json";
 

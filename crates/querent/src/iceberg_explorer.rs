@@ -24,7 +24,8 @@ use sql_iceberg::{
 };
 
 use crate::session::SavedCatalog;
-use crate::{secrets, tokio_bridge};
+use crate::tokio_bridge;
+use sql_config::secrets;
 
 use crate::sidebar_tree::SidebarTree;
 

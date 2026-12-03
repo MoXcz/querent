@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sql_db", "crates/querent", "crates/sql_lsp", "crates/sql_text", "crates/sql_dbt", "crates/sql_iceberg"]
+members = ["crates/sql_db", "crates/querent", "crates/sql_config", "crates/sql_lsp", "crates/sql_text", "crates/sql_dbt", "crates/sql_iceberg"]
 
 [workspace.package]
 edition = "2024"
@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 sql_db = { path = "crates/sql_db" }
+sql_config = { path = "crates/sql_config" }
 sql_text = { path = "crates/sql_text" }
 sql_lsp = { path = "crates/sql_lsp" }
 sql_dbt = { path = "crates/sql_dbt" }

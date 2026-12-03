@@ -6,7 +6,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use anyhow::Context as _;
 
-use crate::connections::replace_owner_only;
+use crate::files::replace_owner_only;
 
 const SERVICE: &str = "querent";
 /// The keychain service before the app became Querent; entries move on first read.

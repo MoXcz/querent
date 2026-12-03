@@ -212,19 +212,18 @@ fn append(path: &Path, entry: &HistoryEntry) -> std::io::Result<()> {
         std::fs::create_dir_all(directory)?;
     }
     let line = serde_json::to_string(entry).map_err(std::io::Error::other)? + "\n";
-    let _guard = crate::connections::FILE_WRITES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    // One write, so a line never splits around another writer's.
-    file.write_all(line.as_bytes())
+    sql_config::files::with_file_lock(|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(path)?;
+        // One write, so a line never splits around another writer's.
+        file.write_all(line.as_bytes())
+    })
 }
 
 fn rewrite_file(path: &Path, entries: &[HistoryEntry]) -> std::io::Result<()> {
@@ -233,7 +232,7 @@ fn rewrite_file(path: &Path, entries: &[HistoryEntry]) -> std::io::Result<()> {
         text.push_str(&serde_json::to_string(entry).map_err(std::io::Error::other)?);
         text.push('\n');
     }
-    crate::connections::replace_owner_only(path, text.as_bytes())
+    sql_config::files::replace_owner_only(path, text.as_bytes())
 }
 
 #[cfg(test)]

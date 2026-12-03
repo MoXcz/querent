@@ -1,4 +1,4 @@
-//! Entra sign-in prompts as notifications, and refresh tokens in [`crate::secrets`].
+//! Entra sign-in prompts as notifications, and refresh tokens in [`sql_config::secrets`].
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
@@ -6,7 +6,7 @@ use gpui_kit::{App, ClipboardItem, Context, Global, Task, Window};
 use sql_db::entra::{self, SignInHooks, SignInPrompt};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-use crate::secrets;
+use sql_config::secrets;
 
 /// The prompt receiver until the main window takes it.
 struct Prompts(Option<UnboundedReceiver<SignInPrompt>>);

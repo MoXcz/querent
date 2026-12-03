@@ -6531,7 +6531,6 @@ dependencies = [
  "flate2",
  "gpui-kit",
  "ignore",
- "keyring",
  "lsp-types",
  "minisign-verify",
  "notify",
@@ -6541,6 +6540,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sql_config",
  "sql_db",
  "sql_dbt",
  "sql_iceberg",
@@ -6548,7 +6548,6 @@ dependencies = [
  "sql_text",
  "tar",
  "tokio",
- "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "trash",
@@ -8047,6 +8046,20 @@ checksum = "d91ed6c858b01f942cd56b37a94b3e0a1798290327d1236e4d9cf4eaca44d29d"
 dependencies = [
  "base64ct",
  "der",
+]
+
+[[package]]
+name = "sql_config"
+version = "0.7.3"
+dependencies = [
+ "anyhow",
+ "directories",
+ "keyring",
+ "serde",
+ "sql_db",
+ "sql_text",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
 ]
 
 [[package]]

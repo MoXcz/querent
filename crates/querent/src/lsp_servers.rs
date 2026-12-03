@@ -5,11 +5,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{App, BorrowAppContext as _, Global, SharedString, Task};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sql_db::{Authentication, ConnectionSettings, DriverKind};
 use sql_lsp::{LspClient, ServerNotification};
 use tokio::sync::mpsc;
+
+use sql_config::LanguageServerSetting;
 
 use crate::connections::{self, ConnectionStore};
 use crate::settings::{self, SettingsStore};
@@ -17,18 +18,6 @@ use crate::tokio_bridge;
 
 /// A server that stayed up this long starts its backoff from the beginning again.
 const STABLE_AFTER: Duration = Duration::from_secs(30);
-
-/// A server for one kind of database, from `[language_servers.<kind>]`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LanguageServerSetting {
-    pub command: String,
-    #[serde(default)]
-    pub args: Vec<String>,
-    /// Send the connection (including its password) to the server, for
-    /// servers such as `sqls` that read the live schema.
-    #[serde(default)]
-    pub pass_connection: bool,
-}
 
 /// What the status line says about a connection's server.
 #[derive(Debug, Clone, PartialEq, Eq)]

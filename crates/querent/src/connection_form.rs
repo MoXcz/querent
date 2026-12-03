@@ -18,7 +18,7 @@ use sql_db::{
     AuthMethod, Authentication, Connection, ConnectionSettings, DriverKind, Encryption, QueryError,
 };
 
-use crate::connections::{Access, Environment, SavedConnection};
+use crate::connections::{Access, AgentAccess, Environment, SavedConnection};
 use crate::tokio_bridge;
 
 type LabelSelect = SelectState<Vec<SharedString>>;
@@ -40,6 +40,7 @@ pub struct ConnectionForm {
     trust_server_certificate: bool,
     environment: Environment,
     access: Access,
+    agent_access: AgentAccess,
     /// Entra sign-in with a code typed on another device.
     device_code: bool,
     /// No input field; copied from the loaded settings or a filled string.
@@ -107,6 +108,7 @@ impl ConnectionForm {
             trust_server_certificate: settings.trust_server_certificate,
             environment: editing.map_or(Environment::Normal, |saved| saved.environment),
             access: editing.map_or(Access::ReadWrite, |saved| saved.access),
+            agent_access: editing.map_or(AgentAccess::Off, |saved| saved.agent_access),
             device_code: false,
             host_name_in_certificate: None,
             driver_select,
@@ -238,8 +240,59 @@ impl ConnectionForm {
             name,
             environment: self.environment,
             access: self.access,
+            agent_access: self.agent_access,
             settings: self.settings(cx)?,
         })
+    }
+
+    /// How careful to be with the connection: production, read-only, and agents.
+    fn access_rows(&self, cx: &mut Context<Self>) -> [AnyElement; 3] {
+        [
+            row(
+                "",
+                Checkbox::new("production")
+                    .label("Production: mark tabs that use this connection")
+                    .checked(self.environment == Environment::Production)
+                    .on_click(cx.listener(|form, checked: &bool, _, cx| {
+                        form.environment = if *checked {
+                            // Marking a connection production takes agents off it; ticking them back on is a choice.
+                            form.agent_access = AgentAccess::Off;
+                            Environment::Production
+                        } else {
+                            Environment::Normal
+                        };
+                        cx.notify();
+                    })),
+            ),
+            row(
+                "",
+                Checkbox::new("read-only")
+                    .label("Read-only: refuse statements that change data")
+                    .checked(self.access == Access::ReadOnly)
+                    .on_click(cx.listener(|form, checked: &bool, _, cx| {
+                        form.access = if *checked {
+                            Access::ReadOnly
+                        } else {
+                            Access::ReadWrite
+                        };
+                        cx.notify();
+                    })),
+            ),
+            row(
+                "",
+                Checkbox::new("agent-access")
+                    .label(agent_access_label(self.driver))
+                    .checked(self.agent_access == AgentAccess::ReadOnly)
+                    .on_click(cx.listener(|form, checked: &bool, _, cx| {
+                        form.agent_access = if *checked {
+                            AgentAccess::ReadOnly
+                        } else {
+                            AgentAccess::Off
+                        };
+                        cx.notify();
+                    })),
+            ),
+        ]
     }
 
     /// The fields as connection settings, or a message saying which one is missing.
@@ -771,35 +824,21 @@ impl Render for ConnectionForm {
             .children(self.sign_in_rows(cx))
             .children(self.session_context_rows())
             .children(self.network_rows(cx))
-            .child(row(
-                "",
-                Checkbox::new("production")
-                    .label("Production: mark tabs that use this connection")
-                    .checked(self.environment == Environment::Production)
-                    .on_click(cx.listener(|form, checked: &bool, _, cx| {
-                        form.environment = if *checked {
-                            Environment::Production
-                        } else {
-                            Environment::Normal
-                        };
-                        cx.notify();
-                    })),
-            ))
-            .child(row(
-                "",
-                Checkbox::new("read-only")
-                    .label("Read-only: refuse statements that change data")
-                    .checked(self.access == Access::ReadOnly)
-                    .on_click(cx.listener(|form, checked: &bool, _, cx| {
-                        form.access = if *checked {
-                            Access::ReadOnly
-                        } else {
-                            Access::ReadWrite
-                        };
-                        cx.notify();
-                    })),
-            ))
+            .children(self.access_rows(cx))
             .child(self.render_test_row(cx))
+    }
+}
+
+/// Where the server itself refuses writes the label says so; elsewhere only a
+/// login without write rights does.
+fn agent_access_label(driver: DriverKind) -> &'static str {
+    match driver {
+        DriverKind::Postgres | DriverKind::Sqlite => {
+            "Agents: let querent-cli run read-only queries here"
+        }
+        DriverKind::Fabric | DriverKind::SqlServer | DriverKind::Snowflake => {
+            "Agents: let querent-cli run read-only queries here (use a login without write rights)"
+        }
     }
 }
 

@@ -21,7 +21,6 @@ mod query_tab;
 mod release_notes;
 mod results_table;
 mod schema_cache;
-mod secrets;
 mod session;
 mod settings;
 mod sidebar_tree;
@@ -78,7 +77,7 @@ fn main() -> anyhow::Result<()> {
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             settings::init(cx);
-            secrets::init(settings::config_dir(cx));
+            sql_config::secrets::init(settings::config_dir(cx));
             sign_in::init(cx);
             connections::init(cx);
             schema_cache::init(cx);
