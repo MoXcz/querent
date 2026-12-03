@@ -2,6 +2,12 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
+## 0.8.1
+
+- The release archives include `querent-cli`, and `scripts/install-linux.sh` installs it next to Querent. An update replaces `querent-cli` too when it sits in the same folder as Querent.
+- Querent keeps a log in `logs/querent.log` in its config folder, up to four files of 2 MB. It holds no SQL, connection strings or secrets.
+- When Querent crashes, it writes a report with the error and the log's last lines. The next start offers to open or delete it.
+
 ## 0.8.0
 
 ### Agents
