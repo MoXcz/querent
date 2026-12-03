@@ -2,6 +2,15 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
+## 0.7.3
+
+- Sorting a large result no longer freezes the window: the grid keeps its rows until the sorted ones are ready. Sorting a million rows by a number or decimal column takes a quarter of a second instead of two to seven.
+- The row filter is up to twice as fast on large results.
+- A number column whose first value is NULL is right-aligned like its numbers.
+- A column header menu lists the first 10,000 values and says how many there are; search finds the rest.
+- Grid rows and the row-number column grow with the interface size.
+- An older session save can no longer finish after a newer one and bring back old tabs.
+
 ## 0.7.2
 
 - Tab accepts the selected completion, as Enter does. With the menu closed it still indents.
