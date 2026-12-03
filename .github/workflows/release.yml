@@ -1,8 +1,7 @@
 name: Release
 
-# Pushing a tag such as v0.2.0 builds the Linux and Windows binaries (`querent` and
-# `querent-cli` in one archive), signs them with minisign
-# and publishes a GitHub release.
+# Pushing a tag such as v0.2.0 builds the Linux and Windows binaries, signs them with minisign
+# and publishes a GitHub release: an archive with `querent`, and `querent-cli` as a bare binary.
 on:
   push:
     tags: ["v*"]
@@ -60,18 +59,24 @@ jobs:
         run: |
           name="querent-$GITHUB_REF_NAME-${{ matrix.target }}"
           mkdir "$name"
-          cp target/release/querent target/release/querent-cli README.md LICENSE NOTICE.md "$name/"
+          cp target/release/querent README.md LICENSE NOTICE.md "$name/"
           tar -czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          cli="querent-cli-$GITHUB_REF_NAME-${{ matrix.target }}"
+          cp target/release/querent-cli "$cli"
+          sha256sum "$cli" > "$cli.sha256"
 
       - name: Package for Windows
         if: runner.os == 'Windows'
         run: |
           name="querent-$GITHUB_REF_NAME-${{ matrix.target }}"
           mkdir "$name"
-          cp target/release/querent.exe target/release/querent-cli.exe README.md LICENSE NOTICE.md "$name/"
+          cp target/release/querent.exe README.md LICENSE NOTICE.md "$name/"
           7z a "$name.zip" "$name"
           sha256sum "$name.zip" > "$name.zip.sha256"
+          cli="querent-cli-$GITHUB_REF_NAME-${{ matrix.target }}.exe"
+          cp target/release/querent-cli.exe "$cli"
+          sha256sum "$cli" > "$cli.sha256"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -80,6 +85,8 @@ jobs:
             querent-*.tar.gz
             querent-*.zip
             querent-*.sha256
+            querent-cli-*-x86_64-linux
+            querent-cli-*-x86_64-windows.exe
           if-no-files-found: error
 
   release:
@@ -98,8 +105,8 @@ jobs:
       - name: Install rsign
         run: cargo install rsign2 --version 0.6.7 --locked
 
-      # The app installs an update only when its signature matches the public
-      # key built into it and the trusted comment names the archive.
+      # The app installs an update or querent-cli only when its signature matches
+      # the public key built into it and the trusted comment names the file.
       - name: Sign the archives
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
@@ -111,7 +118,7 @@ jobs:
           key="$RUNNER_TEMP/minisign.key"
           trap 'rm -f "$key"' EXIT
           (umask 077 && printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key")
-          for file in querent-*.tar.gz querent-*.zip; do
+          for file in querent-*.tar.gz querent-*.zip querent-cli-*-x86_64-linux querent-cli-*-x86_64-windows.exe; do
             rsign sign -W -s "$key" -t "$file" "$file" < /dev/null
             rsign verify -p crates/querent/minisign.pub "$file"
           done
@@ -140,3 +147,5 @@ jobs:
             querent-*.zip
             querent-*.sha256
             querent-*.minisig
+            querent-cli-*-x86_64-linux
+            querent-cli-*-x86_64-windows.exe

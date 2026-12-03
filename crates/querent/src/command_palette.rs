@@ -1,11 +1,12 @@
 //! The command palette (`ctrl-shift-p`) and the settings panel it can open.
 
+use gpui_kit::component::button::Button;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::setting::{
     SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
-use gpui_kit::component::{WindowExt as _, h_flex};
+use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex};
 use gpui_kit::{
     Action, App, AppContext as _, FocusHandle, ParentElement as _, SharedString, Styled as _,
     Window, actions, div, px,
@@ -18,7 +19,7 @@ use crate::query_tab::{
 use crate::release_notes::ShowReleaseNotes;
 use crate::settings::{self, InterfaceSize};
 use crate::themes::{self, SelectInterfaceSize, SelectTheme};
-use crate::updater::CheckForUpdates;
+use crate::updater::{CheckForUpdates, InstallQuerentCli};
 use crate::workspace::{
     AddConnection, AddIcebergCatalog, CloseTab, FindInFolders, NewTab, NextTab, OpenFile,
     OpenFolder, PreviousTab, ReopenClosedTab, ShowHistory, ToggleSidebar,
@@ -220,6 +221,12 @@ fn settings_commands(cx: &App) -> Vec<PaletteCommand> {
         ),
         command(
             "Settings",
+            "Install querent-cli",
+            &["agents", "command line", "terminal", "cli"],
+            InstallQuerentCli,
+        ),
+        command(
+            "Settings",
             "What's new",
             &["release notes", "changelog", "version"],
             ShowReleaseNotes,
@@ -406,22 +413,25 @@ pub fn open_settings(window: &mut Window, cx: &mut App) {
                     ),
                 )
                 .group(
-                    SettingGroup::new().title("Updates").item(
-                        SettingItem::new(
-                            "Check for updates",
-                            SettingField::switch(
-                                |cx| settings::get(cx).check_for_updates,
-                                |enabled, cx| {
-                                    settings::update(cx, |settings| {
-                                        settings.check_for_updates = enabled;
-                                    });
-                                },
+                    SettingGroup::new()
+                        .title("Updates")
+                        .item(
+                            SettingItem::new(
+                                "Check for updates",
+                                SettingField::switch(
+                                    |cx| settings::get(cx).check_for_updates,
+                                    |enabled, cx| {
+                                        settings::update(cx, |settings| {
+                                            settings.check_for_updates = enabled;
+                                        });
+                                    },
+                                ),
+                            )
+                            .description(
+                                "Ask GitHub for a newer release at startup; installing always asks first.",
                             ),
                         )
-                        .description(
-                            "Ask GitHub for a newer release at startup; installing always asks first.",
-                        ),
-                    ),
+                        .item(querent_cli_item()),
                 ),
         );
         dialog
@@ -430,6 +440,22 @@ pub fn open_settings(window: &mut Window, cx: &mut App) {
             .h(px(480.))
             .child(settings_view)
     });
+}
+
+fn querent_cli_item() -> SettingItem {
+    SettingItem::new(
+        "querent-cli",
+        SettingField::render(|_, _, cx| {
+            let installed = settings::get(cx).querent_cli_path.is_some();
+            Button::new("install-querent-cli")
+                .small()
+                .label(if installed { "Reinstall" } else { "Install" })
+                .on_click(|_, window, cx| crate::updater::install_cli(window, cx))
+        }),
+    )
+    .description(
+        "The command line coding agents use. Installs into ~/.local/bin (Linux) or %LOCALAPPDATA%\\Programs\\Querent (Windows); updates replace it.",
+    )
 }
 
 fn interface_size_item() -> SettingItem {

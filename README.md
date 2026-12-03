@@ -4,13 +4,13 @@ A desktop SQL editor written in Rust on [gpui](https://www.gpui.rs). It runs que
 
 ## Install
 
-Download a release for Linux (`.tar.gz`) or Windows (`.zip` with `querent.exe` and `querent-cli.exe`) from the GitHub releases page, or build from source:
+Download a release for Linux (`.tar.gz`) or Windows (`.zip` with `querent.exe`) from the GitHub releases page, or build from source:
 
 ```sh
 cargo run --release
 ```
 
-On Linux, run `scripts/install-linux.sh` from a clone of the repo to install the latest release (`querent` and `querent-cli`) into `~/.local/bin` with a desktop entry for app launchers. It checks the download's checksum and minisign signature, so it needs `minisign` or `rsign`. It also uninstalls `~/.cargo/bin/querent` and `querent-cli` if cargo installed them there.
+On Linux, run `scripts/install-linux.sh` from a clone of the repo to install the latest release into `~/.local/bin` with a desktop entry for app launchers. It checks the download's checksum and minisign signature, so it needs `minisign` or `rsign`. It also uninstalls `~/.cargo/bin/querent` if cargo installed it there.
 
 A release copy offers to update itself when a new version is out ([Settings](docs/settings.md#updates)).
 

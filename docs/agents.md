@@ -4,7 +4,9 @@
 
 ## Install
 
-The release archives hold `querent-cli` next to `querent`, and `scripts/install-linux.sh` installs both into `~/.local/bin`. On Windows, unpack the zip and put its folder on `PATH`. When `querent-cli` sits beside the app, Querent's own update replaces it too; a copy elsewhere stays as it is.
+In Querent, run **Install querent-cli** from the command palette, or press Install under Settings > Updates. It downloads the `querent-cli` built for the same version, checks its minisign signature, and puts it in `~/.local/bin` on Linux or `%LOCALAPPDATA%\Programs\Querent` on Windows; the notification says when that folder is not on `PATH`. Each Querent update replaces that copy too.
+
+Each release also has the bare binaries (`querent-cli-vX.Y.Z-x86_64-linux`, `querent-cli-vX.Y.Z-x86_64-windows.exe`) with `.sha256` and `.minisig` files, for installing by hand.
 
 To build it instead:
 

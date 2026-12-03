@@ -1565,6 +1565,11 @@ impl Render for Workspace {
                     crate::updater::check(true, window, cx);
                 }),
             )
+            .on_action(
+                cx.listener(|_, _: &crate::updater::InstallQuerentCli, window, cx| {
+                    crate::updater::install_cli(window, cx);
+                }),
+            )
             .on_drop(cx.listener(|_, dropped: &ExternalPaths, window, cx| {
                 Self::open_paths(dropped.paths().to_vec(), FileOpening::default(), window, cx);
             }))

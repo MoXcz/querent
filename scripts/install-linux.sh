@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Installs the latest Querent release for Linux (`querent` and `querent-cli`)
-# into ~/.local/bin, adds a desktop entry for app launchers, and removes
-# copies installed with `cargo install`, so `cargo run` stays the only
-# development copy.
+# Installs the latest Querent release for Linux into ~/.local/bin, adds a
+# desktop entry for app launchers, and removes a copy installed with
+# `cargo install`, so `cargo run` stays the only development copy.
 #
 # The download must match its .sha256 and its minisign signature, made with
 # the key below (the same key the app checks its own updates against).
@@ -50,22 +49,14 @@ output=$(verify "$archive" 2>&1) || fail "signature check failed: $output"
 grep -qxF "Trusted comment: $archive" <<< "$output" || fail "the signature is for another file"
 
 tar -xzf "$archive"
-unpacked="querent-$tag-x86_64-linux"
-[ -f "$unpacked/querent" ] || fail "the archive has no querent binary"
+binary="querent-$tag-x86_64-linux/querent"
+[ -f "$binary" ] || fail "the archive has no querent binary"
 
 mkdir -p "$bin_dir" "$apps_dir"
 # Replace by rename, so a running copy keeps working until it restarts.
-install_binary() {
-    local staged
-    staged=$(mktemp "$bin_dir/.$1.XXXXXX")
-    install -m 755 "$unpacked/$1" "$staged"
-    mv -f "$staged" "$bin_dir/$1"
-}
-install_binary querent
-# Releases before 0.8.1 ship the app alone.
-if [ -f "$unpacked/querent-cli" ]; then
-    install_binary querent-cli
-fi
+staged=$(mktemp "$bin_dir/.querent.XXXXXX")
+install -m 755 "$binary" "$staged"
+mv -f "$staged" "$bin_dir/querent"
 
 cat > "$apps_dir/querent.desktop" << EOF
 [Desktop Entry]
@@ -83,21 +74,16 @@ if command -v update-desktop-database > /dev/null; then
     update-desktop-database "$apps_dir" || true
 fi
 
-for program in querent querent-cli; do
-    cargo_copy="${CARGO_HOME:-$HOME/.cargo}/bin/$program"
-    if [ "$cargo_copy" != "$bin_dir/$program" ] && { [ -e "$cargo_copy" ] || [ -L "$cargo_copy" ]; }; then
-        if command -v cargo > /dev/null && cargo uninstall "$program" > /dev/null 2>&1; then
-            echo "Removed the cargo-installed $program"
-        else
-            echo "Left $cargo_copy in place: cargo did not install it; remove it by hand if it is an old copy."
-        fi
+cargo_copy="${CARGO_HOME:-$HOME/.cargo}/bin/querent"
+if [ "$cargo_copy" != "$bin_dir/querent" ] && { [ -e "$cargo_copy" ] || [ -L "$cargo_copy" ]; }; then
+    if command -v cargo > /dev/null && cargo uninstall querent > /dev/null 2>&1; then
+        echo "Removed the cargo-installed copy"
+    else
+        echo "Left $cargo_copy in place: cargo did not install it; remove it by hand if it is an old copy."
     fi
-done
+fi
 
 echo "Installed Querent $tag to $bin_dir/querent"
-if [ -f "$bin_dir/querent-cli" ]; then
-    echo "Installed querent-cli to $bin_dir/querent-cli"
-fi
 case ":$PATH:" in
     *":$bin_dir:"*) ;;
     *) echo "Note: $bin_dir is not on PATH; the desktop entry still works." ;;

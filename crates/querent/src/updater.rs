@@ -1,7 +1,7 @@
 //! Checks GitHub for newer releases and installs a signed one when asked.
 
 use std::io::{Cursor, Read as _, Write as _};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
@@ -17,11 +17,14 @@ actions!(
     querent,
     [
         /// Ask GitHub whether a newer Querent is out.
-        CheckForUpdates
+        CheckForUpdates,
+        /// Download querent-cli for this version and install it.
+        InstallQuerentCli
     ]
 );
 
 const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/MoXcz/querent/releases/latest";
+const RELEASE_DOWNLOAD_URL: &str = "https://github.com/MoXcz/querent/releases/download";
 /// Releases are signed in CI with the matching secret key.
 const PUBLIC_KEY: &str = include_str!("../minisign.pub");
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -33,12 +36,6 @@ const BINARY_NAME: &str = if cfg!(windows) {
     "querent.exe"
 } else {
     "querent"
-};
-/// Replaced too when it sits beside the app; archives before 0.8.1 lack it.
-const CLI_BINARY_NAME: &str = if cfg!(windows) {
-    "querent-cli.exe"
-} else {
-    "querent-cli"
 };
 
 /// Identifies the update notification, so each step replaces the last.
@@ -80,6 +77,27 @@ struct Download {
     archive_name: String,
     archive_url: String,
     signature_url: String,
+}
+
+/// The bare, signed querent-cli binary a release carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CliDownload {
+    name: String,
+    url: String,
+    signature_url: String,
+}
+
+impl CliDownload {
+    /// The release's own link, which needs no GitHub API call.
+    fn for_tag(tag: &str) -> Option<Self> {
+        let name = cli_asset_name(tag)?;
+        let url = format!("{RELEASE_DOWNLOAD_URL}/{tag}/{name}");
+        Some(Self {
+            signature_url: format!("{url}.minisig"),
+            url,
+            name,
+        })
+    }
 }
 
 pub fn init(cx: &mut App) {
@@ -197,21 +215,33 @@ fn install(update: Update, download: Download, window: &mut Window, cx: &mut App
         cx,
         Notification::info(format!("Downloading Querent {}…", update.version)).autohide(false),
     );
+    let cli_path = crate::settings::get(cx).querent_cli_path.clone();
+    let cli_download = CliDownload::for_tag(&format!("v{}", update.version));
     let work = tokio_bridge::spawn(cx, async move {
         let client = client(DOWNLOAD_TIMEOUT)?;
         let archive = fetch(&client, &download.archive_url).await?;
         let signature = String::from_utf8(fetch(&client, &download.signature_url).await?)
             .context("the signature is not text")?;
+        let archive_name = download.archive_name.clone();
         tokio::task::spawn_blocking(move || {
-            verify(&archive, &signature, &download.archive_name)?;
-            let binary = extract(&archive, &download.archive_name, BINARY_NAME)?
-                .ok_or_else(|| anyhow!("the download has no {BINARY_NAME}"))?;
-            let cli = extract(&archive, &download.archive_name, CLI_BINARY_NAME)?;
-            replace_running_binary(&binary)?;
-            Ok(cli.and_then(|cli| replace_cli_beside_app(&cli)))
+            verify(&archive, &signature, &archive_name)?;
+            let binary = extract(&archive, &archive_name)?;
+            replace_running_binary(&binary)
         })
         .await
-        .context("the install task stopped")?
+        .context("the install task stopped")??;
+        // The app is replaced by now; a querent-cli failure only warns.
+        let Some(cli_path) = cli_path.filter(|path| is_cli_path(path)) else {
+            return Ok(None);
+        };
+        let cli_error = match (tokio::fs::try_exists(&cli_path).await, cli_download) {
+            // Removed by the user since; not brought back.
+            (Ok(false), _) => None,
+            (Err(error), _) => Some(anyhow!(error).context("checking the installed querent-cli")),
+            (Ok(true), Some(cli)) => install_cli_at(&cli, &cli_path).await.err(),
+            (Ok(true), None) => Some(anyhow!("there is no querent-cli build for this system")),
+        };
+        anyhow::Ok(cli_error)
     });
     let version = update.version;
     let task = window.spawn(cx, async move |cx| {
@@ -325,6 +355,138 @@ fn archive_name(tag: &str) -> Option<String> {
     }
 }
 
+/// The bare querent-cli binary for this platform, as the release workflow names it.
+fn cli_asset_name(tag: &str) -> Option<String> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => Some(format!("querent-cli-{tag}-x86_64-linux")),
+        ("windows", "x86_64") => Some(format!("querent-cli-{tag}-x86_64-windows.exe")),
+        _ => None,
+    }
+}
+
+/// `~/.local/bin` on Linux and `%LOCALAPPDATA%\Programs\Querent` on Windows.
+fn cli_install_path() -> Option<PathBuf> {
+    if cfg!(windows) {
+        let local = std::env::var_os("LOCALAPPDATA")?;
+        return Some(
+            PathBuf::from(local)
+                .join("Programs")
+                .join("Querent")
+                .join("querent-cli.exe"),
+        );
+    }
+    directories::BaseDirs::new()
+        .and_then(|directories| directories.executable_dir().map(Path::to_path_buf))
+        .map(|directory| directory.join("querent-cli"))
+}
+
+/// `settings.toml` can be edited by hand; an update only ever writes over a querent-cli.
+fn is_cli_path(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name == "querent-cli" || name == "querent-cli.exe")
+}
+
+fn is_on_path(directory: &Path) -> bool {
+    let same = |entry: &Path| {
+        if cfg!(windows) {
+            let normalize = |path: &Path| {
+                path.to_string_lossy()
+                    .trim_end_matches(['\\', '/'])
+                    .to_lowercase()
+            };
+            normalize(entry) == normalize(directory)
+        } else {
+            entry == directory
+        }
+    };
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|entry| same(&entry)))
+}
+
+/// Downloads querent-cli for this version, checks its signature and installs it.
+pub fn install_cli(window: &mut Window, cx: &mut App) {
+    if cx.global::<Updater>().installing {
+        notify(
+            window,
+            cx,
+            Notification::info("An update is already installing."),
+        );
+        return;
+    }
+    let tag = format!("v{CURRENT_VERSION}");
+    let (Some(download), Some(target)) = (CliDownload::for_tag(&tag), cli_install_path()) else {
+        notify(
+            window,
+            cx,
+            Notification::error("There is no querent-cli build for this system."),
+        );
+        return;
+    };
+    notify(
+        window,
+        cx,
+        Notification::info(format!("Downloading querent-cli {CURRENT_VERSION}…")).autohide(false),
+    );
+    let work = tokio_bridge::spawn(cx, {
+        let target = target.clone();
+        async move { install_cli_at(&download, &target).await }
+    });
+    let task = window.spawn(cx, async move |cx| {
+        let result = work.await.and_then(|result| result);
+        cx.update(|window, cx| {
+            cx.global_mut::<Updater>().installing = false;
+            let note = match result {
+                Ok(()) => {
+                    crate::settings::update(cx, |settings| {
+                        settings.querent_cli_path = Some(target.clone());
+                    });
+                    let directory = target.parent().unwrap_or(&target);
+                    let path_note = if is_on_path(directory) {
+                        String::new()
+                    } else {
+                        format!(" Add {} to PATH to run it by name.", directory.display())
+                    };
+                    Notification::success(format!(
+                        "querent-cli {CURRENT_VERSION} is installed at {}. Querent updates it with itself.{path_note}",
+                        target.display()
+                    ))
+                    .autohide(false)
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "querent-cli install failed");
+                    Notification::error(format!("Could not install querent-cli: {error:#}"))
+                        .autohide(false)
+                }
+            };
+            notify(window, cx, note);
+        })
+        .ok();
+    });
+    let updater = cx.global_mut::<Updater>();
+    updater.install = Some(task);
+    updater.installing = true;
+}
+
+async fn install_cli_at(download: &CliDownload, target: &Path) -> anyhow::Result<()> {
+    let client = client(DOWNLOAD_TIMEOUT)?;
+    let binary = fetch(&client, &download.url)
+        .await
+        .with_context(|| format!("this version may have no {} download", download.name))?;
+    let signature = String::from_utf8(fetch(&client, &download.signature_url).await?)
+        .context("the signature is not text")?;
+    let name = download.name.clone();
+    let target = target.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        verify(&binary, &signature, &name)?;
+        let directory = target.parent().context("finding querent-cli's folder")?;
+        std::fs::create_dir_all(directory)
+            .with_context(|| format!("creating {}", directory.display()))?;
+        replace_file(&target, &binary)
+    })
+    .await
+    .context("the install task stopped")?
+}
+
 /// The trusted comment must name this archive, so another signed release is refused.
 fn verify(archive: &[u8], signature: &str, archive_name: &str) -> anyhow::Result<()> {
     verify_with(PUBLIC_KEY, archive, signature, archive_name)
@@ -347,13 +509,9 @@ fn verify_with(
     Ok(())
 }
 
-/// The file named `binary_name` inside a release `.tar.gz` or `.zip`, if it has one.
-fn extract(
-    archive: &[u8],
-    archive_name: &str,
-    binary_name: &str,
-) -> anyhow::Result<Option<Vec<u8>>> {
-    let is_binary = |path: &Path| path.file_name().is_some_and(|name| name == binary_name);
+/// The `querent` binary inside a release `.tar.gz` or `.zip`.
+fn extract(archive: &[u8], archive_name: &str) -> anyhow::Result<Vec<u8>> {
+    let is_binary = |path: &Path| path.file_name().is_some_and(|name| name == BINARY_NAME);
     let mut binary = Vec::new();
     let is_zip = Path::new(archive_name)
         .extension()
@@ -385,7 +543,10 @@ fn extract(
             }
         }
     }
-    Ok((!binary.is_empty()).then_some(binary))
+    if binary.is_empty() {
+        return Err(anyhow!("the download has no {BINARY_NAME}"));
+    }
+    Ok(binary)
 }
 
 /// Why this copy cannot replace itself, if it cannot.
@@ -456,18 +617,6 @@ fn replace_running_binary(binary: &[u8]) -> anyhow::Result<()> {
         tracing::debug!(%error, "could not remove the staged update");
     }
     replaced
-}
-
-/// Returns why `querent-cli` beside the app could not be replaced, if it could not.
-fn replace_cli_beside_app(cli: &[u8]) -> Option<anyhow::Error> {
-    let target = std::env::current_exe()
-        .ok()?
-        .parent()?
-        .join(CLI_BINARY_NAME);
-    if !target.is_file() {
-        return None;
-    }
-    replace_file(&target, cli).err()
 }
 
 /// Renames over `target`, so a running `querent-cli` keeps its old copy until it ends.
@@ -549,6 +698,21 @@ mod tests {
     }
 
     #[test]
+    fn links_querent_cli_by_tag() {
+        let Some(download) = CliDownload::for_tag("v1.2.3") else {
+            return;
+        };
+        assert_eq!(
+            download.url,
+            format!("{RELEASE_DOWNLOAD_URL}/v1.2.3/{}", download.name)
+        );
+        assert!(download.name.starts_with("querent-cli-v1.2.3-x86_64-"));
+        assert_eq!(download.signature_url, format!("{}.minisig", download.url));
+        assert!(is_cli_path(Path::new("/home/me/.local/bin/querent-cli")));
+        assert!(!is_cli_path(Path::new("/home/me/.bashrc")));
+    }
+
+    #[test]
     fn picks_this_platforms_archive_and_signature() {
         let Some(name) = archive_name("v999.0.0") else {
             return;
@@ -594,11 +758,7 @@ mod tests {
             let encoder =
                 flate2::write::GzEncoder::new(&mut tar_bytes, flate2::Compression::fast());
             let mut builder = tar::Builder::new(encoder);
-            for (path, body) in [
-                ("q/README.md", &b"readme"[..]),
-                ("q/querent", b"elf"),
-                ("q/querent-cli", b"cli"),
-            ] {
+            for (path, body) in [("q/README.md", &b"readme"[..]), ("q/querent", b"elf")] {
                 let mut header = tar::Header::new_gnu();
                 header.set_size(body.len() as u64);
                 header.set_cksum();
@@ -613,13 +773,6 @@ mod tests {
                 .start_file("q/querent.exe", zip::write::SimpleFileOptions::default())
                 .unwrap();
             writer.write_all(b"exe").unwrap();
-            writer
-                .start_file(
-                    "q/querent-cli.exe",
-                    zip::write::SimpleFileOptions::default(),
-                )
-                .unwrap();
-            writer.write_all(b"cli").unwrap();
             writer.finish().unwrap();
         }
         let expected: &[u8] = if cfg!(windows) { b"exe" } else { b"elf" };
@@ -628,21 +781,14 @@ mod tests {
         } else {
             (&tar_bytes, "a.tar.gz")
         };
-        assert_eq!(
-            extract(archive, name, BINARY_NAME).unwrap().as_deref(),
-            Some(expected)
-        );
-        assert_eq!(
-            extract(archive, name, CLI_BINARY_NAME).unwrap().as_deref(),
-            Some(&b"cli"[..])
-        );
+        assert_eq!(extract(archive, name).unwrap(), expected);
         // The other kind holds the other platform's name, so it is not found.
         let (other, other_name) = if cfg!(windows) {
             (&tar_bytes, "a.tar.gz")
         } else {
             (&zip_bytes, "a.zip")
         };
-        assert_eq!(extract(other, other_name, BINARY_NAME).unwrap(), None);
+        assert!(extract(other, other_name).is_err());
     }
 
     #[test]
@@ -650,7 +796,7 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("querent_update_cli_{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
-        let target = directory.join(CLI_BINARY_NAME);
+        let target = directory.join("querent-cli");
         std::fs::write(&target, b"old").unwrap();
         replace_file(&target, b"new").unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new");

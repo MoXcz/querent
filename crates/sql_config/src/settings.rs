@@ -41,6 +41,8 @@ pub struct Settings {
     pub run_statement_ends_at: StatementEnd,
     /// Ask GitHub for a newer release at startup.
     pub check_for_updates: bool,
+    /// Where "Install querent-cli" put it; an update replaces it there.
+    pub querent_cli_path: Option<PathBuf>,
 }
 
 /// Scales text, icons and controls together.
@@ -93,6 +95,7 @@ impl Default for Settings {
             row_limit: 50_000,
             run_statement_ends_at: StatementEnd::Semicolon,
             check_for_updates: true,
+            querent_cli_path: None,
         }
     }
 }
@@ -242,6 +245,7 @@ mod tests {
             row_limit: 1_000,
             run_statement_ends_at: StatementEnd::BlankLine,
             check_for_updates: false,
+            querent_cli_path: Some(PathBuf::from("/home/me/.local/bin/querent-cli")),
         };
         let text = toml::to_string_pretty(&settings).unwrap();
         assert_eq!(toml::from_str::<Settings>(&text).unwrap(), settings);

@@ -21,7 +21,7 @@ With `blank_line`, a blank line inside parentheses, after a comma or a word such
 
 ## Updates
 
-At startup Querent asks GitHub for the latest release; turn this off with "Check for updates" in Settings, or run "Check for updates" from the command palette at any time. A newer release shows a notification. Click it for the release notes, or click **Update** to download the build for your system, check its minisign signature against the key built into the app, and replace the program, and `querent-cli` when it sits in the same folder. The new version runs after a restart.
+At startup Querent asks GitHub for the latest release; turn this off with "Check for updates" in Settings, or run "Check for updates" from the command palette at any time. A newer release shows a notification. Click it for the release notes, or click **Update** to download the build for your system, check its minisign signature against the key built into the app, and replace the program, and the `querent-cli` that "Install querent-cli" put in place ([Agents](agents.md#install)). The new version runs after a restart.
 
 A copy installed with `cargo install`, a development build, or a copy in a folder Querent cannot write to (such as `/usr/bin`) only gets the notification.
 
