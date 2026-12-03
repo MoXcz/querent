@@ -188,12 +188,13 @@ impl ResultsTable {
                     column.name.clone(),
                 )
                 .width(px(width));
-                if result
+                let first_value = result
                     .rows
-                    .first()
-                    .and_then(|row| row.get(index))
-                    .is_some_and(Value::is_numeric)
-                {
+                    .iter()
+                    .take(WIDTH_SAMPLE_ROWS)
+                    .filter_map(|row| row.get(index))
+                    .find(|value| **value != Value::Null);
+                if first_value.is_some_and(Value::is_numeric) {
                     table_column = table_column.text_right();
                 }
                 table_column
@@ -1273,6 +1274,29 @@ mod tests {
         assert_eq!(found("straße"), [1]);
         assert_eq!(found("null"), [1]);
         assert_eq!(found("1"), [0, 1]);
+    }
+
+    #[test]
+    fn a_number_column_starting_with_null_is_right_aligned() {
+        let mut table = ResultsTable::default();
+        table.set_result(Arc::new(ResultSet::new(
+            vec![
+                sql_db::Column {
+                    name: "n".to_owned(),
+                    type_name: "int".to_owned(),
+                },
+                sql_db::Column {
+                    name: "t".to_owned(),
+                    type_name: "text".to_owned(),
+                },
+            ],
+            vec![
+                vec![Value::Null, Value::Null],
+                vec![Value::Int(1), Value::Text("a".to_owned())],
+            ],
+        )));
+        let aligns: Vec<TextAlign> = table.columns.iter().map(|column| column.align).collect();
+        assert_eq!(aligns[1..], [TextAlign::Right, TextAlign::Left]);
     }
 
     #[test]
