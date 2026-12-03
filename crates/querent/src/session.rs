@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use gpui_kit::App;
 use serde::{Deserialize, Serialize};
@@ -110,6 +112,11 @@ pub fn load(cx: &App) -> Option<Session> {
     }
 }
 
+/// Hands out the order saves were asked for, so an older one never lands last.
+static NEXT_SAVE: AtomicU64 = AtomicU64::new(1);
+/// The latest save written; held while writing, so writes never overlap.
+static WRITTEN_SAVE: Mutex<u64> = Mutex::new(0);
+
 /// Writes in the background; owner-only, since queries can hold sensitive values.
 pub fn save(session: &Session, cx: &App) {
     let Some(path) = path(cx) else {
@@ -118,12 +125,9 @@ pub fn save(session: &Session, cx: &App) {
     let Ok(text) = serde_json::to_string_pretty(session) else {
         return;
     };
+    let sequence = NEXT_SAVE.fetch_add(1, Ordering::Relaxed);
     cx.background_executor()
-        .spawn(async move {
-            if let Err(error) = write(&path, &text) {
-                tracing::warn!(%error, "could not save the session");
-            }
-        })
+        .spawn(async move { write_in_order(sequence, &path, &text) })
         .detach();
 }
 
@@ -132,8 +136,20 @@ pub fn save_now(session: &Session, cx: &App) {
     let (Some(path), Ok(text)) = (path(cx), serde_json::to_string_pretty(session)) else {
         return;
     };
-    if let Err(error) = write(&path, &text) {
-        tracing::warn!(%error, "could not save the session");
+    let sequence = NEXT_SAVE.fetch_add(1, Ordering::Relaxed);
+    write_in_order(sequence, &path, &text);
+}
+
+/// Writes unless a later save got there first; background writes run on
+/// several threads and can finish in any order.
+fn write_in_order(sequence: u64, path: &Path, text: &str) {
+    let mut written = WRITTEN_SAVE.lock().unwrap_or_else(PoisonError::into_inner);
+    if *written > sequence {
+        return;
+    }
+    match write(path, text) {
+        Ok(()) => *written = sequence,
+        Err(error) => tracing::warn!(%error, "could not save the session"),
     }
 }
 
@@ -147,6 +163,19 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_save_never_overwrites_a_newer_one() {
+        let directory =
+            std::env::temp_dir().join(format!("querent-session-{}", std::process::id()));
+        let path = directory.join("session.json");
+        let older = NEXT_SAVE.fetch_add(1, Ordering::Relaxed);
+        let newer = NEXT_SAVE.fetch_add(1, Ordering::Relaxed);
+        write_in_order(newer, &path, "newer");
+        write_in_order(older, &path, "older");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "newer");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 
     #[test]
     fn round_trips_through_json() {
