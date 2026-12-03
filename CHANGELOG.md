@@ -2,6 +2,14 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
+## 0.8.0
+
+### Agents
+
+- `querent-cli` gives coding agents the connections saved in Querent: `connections` lists them, `schema` reads tables and columns, and `query` runs one statement that only reads and prints JSON, CSV or a Markdown table. A timeout or Ctrl+C cancels the query on the server.
+- A connection's **Agents** box allows it. It is off by default, and ticking Production turns it off. PostgreSQL connections open read-only and SQLite files are opened read-only; on SQL Server, Fabric and Snowflake, save the connection with a login that has no write rights.
+- `skills/querent/SKILL.md` tells an agent how to use it. See `docs/agents.md`.
+
 ## 0.7.3
 
 - Sorting a large result no longer freezes the window: the grid keeps its rows until the sorted ones are ready. Sorting a million rows by a number or decimal column takes a quarter of a second instead of two to seven.
