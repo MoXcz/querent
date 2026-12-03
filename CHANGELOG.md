@@ -2,6 +2,11 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
+## 0.8.2
+
+- **Install querent-cli** in the command palette, or Install under Settings > Updates, downloads `querent-cli` for this version, checks its signature, and puts it in `~/.local/bin` on Linux or `%LOCALAPPDATA%\Programs\Querent` on Windows. Each Querent update replaces it too.
+- Releases carry `querent-cli` as a bare signed binary, and the archives hold only Querent again.
+
 ## 0.8.1
 
 - The release archives include `querent-cli`, and `scripts/install-linux.sh` installs it next to Querent. An update replaces `querent-cli` too when it sits in the same folder as Querent.
