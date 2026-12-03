@@ -1,0 +1,24 @@
+[package]
+name = "querent-cli"
+description = "Querent's saved connections, schemas and read-only queries as JSON, for agents"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "querent-cli"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+sql_config.workspace = true
+sql_db.workspace = true
+sql_text.workspace = true
+# Ctrl+C has to cancel the query on the server before the process ends.
+tokio = { workspace = true, features = ["signal"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

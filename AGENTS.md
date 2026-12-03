@@ -38,6 +38,8 @@ fix: 0.1.3 audit row 3
 Cargo.toml                 # workspace: shared deps, [workspace.lints]
 crates/
   querent/                 # binary: gpui app, views, actions, keymap
+  querent_cli/             # binary `querent-cli`: saved connections, schemas, read-only queries as JSON; no UI
+  sql_config/              # config folder: settings, connections.toml, secrets; no UI
   sql_db/                  # Driver trait, Value, one module per database
   sql_text/                # pure logic: statement under cursor, vim state machine
   sql_lsp/                 # language server client over stdio, no UI
@@ -45,7 +47,7 @@ crates/
   sql_iceberg/             # Iceberg REST catalogs: tables, snapshots, manifests, files; no UI
 ```
 
-`sql_text`, `sql_db`, `sql_lsp`, `sql_dbt` and `sql_iceberg` never depend on gpui. Logic that can be tested without a window goes in `sql_text`.
+`sql_text`, `sql_db`, `sql_config`, `sql_lsp`, `sql_dbt`, `sql_iceberg` and `querent_cli` never depend on gpui. Logic that can be tested without a window goes in `sql_text`.
 
 ## Project rules
 
@@ -64,7 +66,7 @@ Each rule shows the preferred form first. Sources are linked once per section.
 
 Sources: [Zed AGENTS.md](https://github.com/zed-industries/zed/blob/main/AGENTS.md), [Effective Rust: errors](https://www.effective-rust.com/errors.html), [thiserror](https://github.com/dtolnay/thiserror).
 
-**`thiserror` in `sql_db` and `sql_text`, `anyhow` in `querent`.** Library callers need to match on variants; the app only needs context and a message.
+**`thiserror` in `sql_db` and `sql_text`, `anyhow` in `querent` and `sql_config`.** Library callers need to match on variants; the app, and `sql_config`'s callers, only need context and a message.
 
 Good:
 ```rust

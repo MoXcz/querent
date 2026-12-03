@@ -1,0 +1,50 @@
+# Agents
+
+`querent-cli` lets a coding agent use the connections saved in Querent: list them, read a schema, and run one query that only reads. It prints one JSON object and never writes.
+
+```sh
+cargo build --release -p querent-cli    # target/release/querent-cli
+```
+
+## Turn it on per connection
+
+Edit the connection in Querent and tick **Agents**. Until then `schema` and `query` refuse it with `agent_access_off`. Ticking **Production** turns Agents off; tick it again to allow an agent on a production connection.
+
+| Driver | What stops a write |
+| --- | --- |
+| PostgreSQL | the statement check, and every transaction starts read-only (`default_transaction_read_only`) |
+| SQLite | the statement check, and the file is opened read-only |
+| SQL Server, Fabric, Snowflake | the statement check only; save the connection with a login that has no write rights |
+
+The statement check accepts one `SELECT`, `WITH … SELECT`, `VALUES` or `TABLE` statement and refuses a call to a function it does not know, so some reads are refused too.
+
+## Commands
+
+```sh
+querent-cli connections
+querent-cli schema -c warehouse
+querent-cli schema -c warehouse --table sales.orders
+querent-cli query -c warehouse --sql "select top 10 * from sales.orders" --limit 20
+querent-cli query -c warehouse --sql-file report.sql --format md
+```
+
+`query` returns `columns` with their types, `rows`, `row_count`, `truncated` (the server had more rows than `--limit`, default 100) and `elapsed_ms`. `--timeout SECONDS` (default 60) and Ctrl+C cancel the query on the server. `--help` on each command lists its options and output.
+
+## Errors
+
+An error is `{"error": {"kind", "message", "hint"}}` on stderr.
+
+| Exit | Kinds |
+| --- | --- |
+| 0 | done |
+| 1 | `config`, `auth`, `connect`, `sql`, `connection_lost`, `io` |
+| 2 | `argument`, `unknown_connection`, `unknown_table` |
+| 3 | `agent_access_off`, `not_read_only` |
+| 4 | `timeout` |
+| 130 | `interrupted` (Ctrl+C) |
+
+Secrets come from the keychain or `secrets.toml`, as in the app; `connections` never prints them. Entra sign-in reuses the token the app saved; a sign-in prompt goes to stderr.
+
+## Agent skill
+
+[`skills/querent/SKILL.md`](../skills/querent/SKILL.md) tells an agent how to use the CLI. Copy the folder into the agent's skills folder, such as `~/.claude/skills/` or `~/.agents/skills/`.

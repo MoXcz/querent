@@ -41,6 +41,7 @@ SQL Server and PostgreSQL both have "Trust the server certificate" for self-sign
 - **Test connection** connects with the fields as they are and reports the result without saving.
 - **Production** shows a red PRODUCTION label in every tab that uses the connection.
 - **Read-only** makes the connection's tabs refuse a run that changes data. See below.
+- **Agents** lets `querent-cli` run read-only queries on the connection for an agent ([Agents](agents.md)). Off by default; ticking Production turns it off.
 
 ### Read-only
 

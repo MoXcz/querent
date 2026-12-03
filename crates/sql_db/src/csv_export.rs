@@ -55,7 +55,8 @@ pub fn write_json(
 }
 
 /// Numbers stay numbers; decimals, dates and bytes are text, so no digit is lost.
-fn json_value(value: &Value) -> serde_json::Value {
+#[must_use]
+pub fn json_value(value: &Value) -> serde_json::Value {
     match value {
         Value::Null => serde_json::Value::Null,
         Value::Bool(flag) => serde_json::Value::Bool(*flag),

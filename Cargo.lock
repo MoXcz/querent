@@ -6555,6 +6555,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "querent-cli"
+version = "0.7.3"
+dependencies = [
+ "serde_json",
+ "sql_config",
+ "sql_db",
+ "sql_text",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
