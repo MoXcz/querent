@@ -34,6 +34,12 @@ const BINARY_NAME: &str = if cfg!(windows) {
 } else {
     "querent"
 };
+/// Replaced too when it sits beside the app; archives before 0.8.1 lack it.
+const CLI_BINARY_NAME: &str = if cfg!(windows) {
+    "querent-cli.exe"
+} else {
+    "querent-cli"
+};
 
 /// Identifies the update notification, so each step replaces the last.
 struct UpdateNotice;
@@ -198,8 +204,11 @@ fn install(update: Update, download: Download, window: &mut Window, cx: &mut App
             .context("the signature is not text")?;
         tokio::task::spawn_blocking(move || {
             verify(&archive, &signature, &download.archive_name)?;
-            let binary = extract(&archive, &download.archive_name)?;
-            replace_running_binary(&binary)
+            let binary = extract(&archive, &download.archive_name, BINARY_NAME)?
+                .ok_or_else(|| anyhow!("the download has no {BINARY_NAME}"))?;
+            let cli = extract(&archive, &download.archive_name, CLI_BINARY_NAME)?;
+            replace_running_binary(&binary)?;
+            Ok(cli.and_then(|cli| replace_cli_beside_app(&cli)))
         })
         .await
         .context("the install task stopped")?
@@ -210,10 +219,17 @@ fn install(update: Update, download: Download, window: &mut Window, cx: &mut App
         cx.update(|window, cx| {
             cx.global_mut::<Updater>().installing = false;
             let note = match result {
-                Ok(()) => Notification::success(format!(
+                Ok(None) => Notification::success(format!(
                     "Querent {version} is installed. Restart Querent to use it."
                 ))
                 .autohide(false),
+                Ok(Some(cli_error)) => {
+                    tracing::warn!(error = %cli_error, "querent-cli was not updated");
+                    Notification::warning(format!(
+                        "Querent {version} is installed. Restart Querent to use it. querent-cli was not updated: {cli_error:#}"
+                    ))
+                    .autohide(false)
+                }
                 Err(error) => {
                     tracing::warn!(%error, "update install failed");
                     Notification::error(format!("Could not install the update: {error:#}"))
@@ -331,9 +347,13 @@ fn verify_with(
     Ok(())
 }
 
-/// The `querent` binary inside a release `.tar.gz` or `.zip`.
-fn extract(archive: &[u8], archive_name: &str) -> anyhow::Result<Vec<u8>> {
-    let is_binary = |path: &Path| path.file_name().is_some_and(|name| name == BINARY_NAME);
+/// The file named `binary_name` inside a release `.tar.gz` or `.zip`, if it has one.
+fn extract(
+    archive: &[u8],
+    archive_name: &str,
+    binary_name: &str,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    let is_binary = |path: &Path| path.file_name().is_some_and(|name| name == binary_name);
     let mut binary = Vec::new();
     let is_zip = Path::new(archive_name)
         .extension()
@@ -365,10 +385,7 @@ fn extract(archive: &[u8], archive_name: &str) -> anyhow::Result<Vec<u8>> {
             }
         }
     }
-    if binary.is_empty() {
-        return Err(anyhow!("the download has no {BINARY_NAME}"));
-    }
-    Ok(binary)
+    Ok((!binary.is_empty()).then_some(binary))
 }
 
 /// Why this copy cannot replace itself, if it cannot.
@@ -439,6 +456,68 @@ fn replace_running_binary(binary: &[u8]) -> anyhow::Result<()> {
         tracing::debug!(%error, "could not remove the staged update");
     }
     replaced
+}
+
+/// Returns why `querent-cli` beside the app could not be replaced, if it could not.
+fn replace_cli_beside_app(cli: &[u8]) -> Option<anyhow::Error> {
+    let target = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .join(CLI_BINARY_NAME);
+    if !target.is_file() {
+        return None;
+    }
+    replace_file(&target, cli).err()
+}
+
+/// Renames over `target`, so a running `querent-cli` keeps its old copy until it ends.
+fn replace_file(target: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let directory = target.parent().context("finding querent-cli's folder")?;
+    let (staged, mut file) =
+        create_new_file(directory, "cli").context("saving the new querent-cli")?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .context("saving the new querent-cli");
+    drop(file);
+    let replaced =
+        written.and_then(|()| rename_over(&staged, target).context("replacing querent-cli"));
+    if replaced.is_err()
+        && let Err(error) = std::fs::remove_file(&staged)
+    {
+        tracing::debug!(%error, "could not remove the staged querent-cli");
+    }
+    replaced
+}
+
+#[cfg(not(windows))]
+fn rename_over(staged: &Path, target: &Path) -> std::io::Result<()> {
+    std::fs::rename(staged, target)
+}
+
+/// Windows cannot rename over a running program, only rename it away first.
+#[cfg(windows)]
+fn rename_over(staged: &Path, target: &Path) -> std::io::Result<()> {
+    if std::fs::rename(staged, target).is_ok() {
+        return Ok(());
+    }
+    let mut old = target.as_os_str().to_owned();
+    old.push(".old");
+    let old = std::path::PathBuf::from(old);
+    if let Err(error) = std::fs::remove_file(&old) {
+        tracing::debug!(%error, "no older querent-cli to remove");
+    }
+    std::fs::rename(target, &old)?;
+    if let Err(error) = std::fs::rename(staged, target) {
+        if let Err(rollback) = std::fs::rename(&old, target) {
+            tracing::warn!(error = %rollback, "could not put the old querent-cli back");
+        }
+        return Err(error);
+    }
+    if let Err(error) = std::fs::remove_file(&old) {
+        tracing::debug!(%error, "the old querent-cli is still running; left for the next update");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -515,7 +594,11 @@ mod tests {
             let encoder =
                 flate2::write::GzEncoder::new(&mut tar_bytes, flate2::Compression::fast());
             let mut builder = tar::Builder::new(encoder);
-            for (path, body) in [("q/README.md", &b"readme"[..]), ("q/querent", b"elf")] {
+            for (path, body) in [
+                ("q/README.md", &b"readme"[..]),
+                ("q/querent", b"elf"),
+                ("q/querent-cli", b"cli"),
+            ] {
                 let mut header = tar::Header::new_gnu();
                 header.set_size(body.len() as u64);
                 header.set_cksum();
@@ -530,6 +613,13 @@ mod tests {
                 .start_file("q/querent.exe", zip::write::SimpleFileOptions::default())
                 .unwrap();
             writer.write_all(b"exe").unwrap();
+            writer
+                .start_file(
+                    "q/querent-cli.exe",
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+            writer.write_all(b"cli").unwrap();
             writer.finish().unwrap();
         }
         let expected: &[u8] = if cfg!(windows) { b"exe" } else { b"elf" };
@@ -538,14 +628,35 @@ mod tests {
         } else {
             (&tar_bytes, "a.tar.gz")
         };
-        assert_eq!(extract(archive, name).unwrap(), expected);
+        assert_eq!(
+            extract(archive, name, BINARY_NAME).unwrap().as_deref(),
+            Some(expected)
+        );
+        assert_eq!(
+            extract(archive, name, CLI_BINARY_NAME).unwrap().as_deref(),
+            Some(&b"cli"[..])
+        );
         // The other kind holds the other platform's name, so it is not found.
         let (other, other_name) = if cfg!(windows) {
             (&tar_bytes, "a.tar.gz")
         } else {
             (&zip_bytes, "a.zip")
         };
-        assert!(extract(other, other_name).is_err());
+        assert_eq!(extract(other, other_name, BINARY_NAME).unwrap(), None);
+    }
+
+    #[test]
+    fn replaces_a_file_by_rename() {
+        let directory =
+            std::env::temp_dir().join(format!("querent_update_cli_{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let target = directory.join(CLI_BINARY_NAME);
+        std::fs::write(&target, b"old").unwrap();
+        replace_file(&target, b"new").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        let left: Vec<_> = std::fs::read_dir(&directory).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "no staged file is left behind");
+        std::fs::remove_dir_all(&directory).ok();
     }
 
     #[test]

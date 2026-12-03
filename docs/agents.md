@@ -2,6 +2,12 @@
 
 `querent-cli` lets a coding agent use the connections saved in Querent: list them, read a schema, and run one query that only reads. It prints one JSON object and never writes.
 
+## Install
+
+The release archives hold `querent-cli` next to `querent`, and `scripts/install-linux.sh` installs both into `~/.local/bin`. On Windows, unpack the zip and put its folder on `PATH`. When `querent-cli` sits beside the app, Querent's own update replaces it too; a copy elsewhere stays as it is.
+
+To build it instead:
+
 ```sh
 cargo build --release -p querent-cli    # target/release/querent-cli
 ```

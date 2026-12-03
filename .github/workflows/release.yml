@@ -1,6 +1,7 @@
 name: Release
 
-# Pushing a tag such as v0.2.0 builds the Linux and Windows binaries, signs them with minisign
+# Pushing a tag such as v0.2.0 builds the Linux and Windows binaries (`querent` and
+# `querent-cli` in one archive), signs them with minisign
 # and publishes a GitHub release.
 on:
   push:
@@ -52,14 +53,14 @@ jobs:
         run: cargo test --workspace --locked
 
       - name: Build
-        run: cargo build --release --locked --package querent
+        run: cargo build --release --locked --package querent --package querent-cli
 
       - name: Package for Linux
         if: runner.os == 'Linux'
         run: |
           name="querent-$GITHUB_REF_NAME-${{ matrix.target }}"
           mkdir "$name"
-          cp target/release/querent README.md LICENSE NOTICE.md "$name/"
+          cp target/release/querent target/release/querent-cli README.md LICENSE NOTICE.md "$name/"
           tar -czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
 
@@ -68,7 +69,7 @@ jobs:
         run: |
           name="querent-$GITHUB_REF_NAME-${{ matrix.target }}"
           mkdir "$name"
-          cp target/release/querent.exe README.md LICENSE NOTICE.md "$name/"
+          cp target/release/querent.exe target/release/querent-cli.exe README.md LICENSE NOTICE.md "$name/"
           7z a "$name.zip" "$name"
           sha256sum "$name.zip" > "$name.zip.sha256"
 
