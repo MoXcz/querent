@@ -125,22 +125,25 @@ impl Value {
         self.sort_key().cmp(&other.sort_key())
     }
 
-    fn sort_key(&self) -> SortKey<'_> {
+    /// The key [`Value::compare`] orders by. Building it parses a decimal, so
+    /// a sort of many rows builds each key once rather than per comparison.
+    #[must_use]
+    pub fn sort_key(&self) -> SortKey<'_> {
         #[expect(clippy::cast_precision_loss, reason = "the exact integer breaks ties")]
-        let integer = |number: i64| SortKey::Number(TotalF64(number as f64), Some(number));
-        match self {
-            Value::Null => SortKey::Null,
+        let integer = |number: i64| Key::Number(TotalF64(number as f64), Some(number));
+        SortKey(match self {
+            Value::Null => Key::Null,
             Value::Bool(flag) => integer(i64::from(*flag)),
             Value::Int(number) => integer(*number),
-            Value::Float(number) => SortKey::Number(TotalF64(*number), None),
-            Value::Decimal(text) => text.parse::<f64>().map_or(SortKey::Text(text), |number| {
-                SortKey::Number(TotalF64(number), None)
+            Value::Float(number) => Key::Number(TotalF64(*number), None),
+            Value::Decimal(text) => text.parse::<f64>().map_or(Key::Text(text), |number| {
+                Key::Number(TotalF64(number), None)
             }),
             Value::Text(text) | Value::Date(text) | Value::Time(text) | Value::Timestamp(text) => {
-                SortKey::Text(text)
+                Key::Text(text)
             }
-            Value::Bytes(bytes) => SortKey::Bytes(bytes),
-        }
+            Value::Bytes(bytes) => Key::Bytes(bytes),
+        })
     }
 
     #[must_use]
@@ -149,10 +152,14 @@ impl Value {
     }
 }
 
+/// A value as the grid sorts it; see [`Value::compare`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SortKey<'a>(Key<'a>);
+
 /// Variants in sort order; a number sorts by its value, then by its exact
 /// integer, so two integers that round to one float still differ.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum SortKey<'a> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Key<'a> {
     Null,
     Number(TotalF64, Option<i64>),
     Text(&'a str),
@@ -160,6 +167,7 @@ enum SortKey<'a> {
 }
 
 /// A float under `total_cmp`, which orders NaN too.
+#[derive(Debug, Clone, Copy)]
 struct TotalF64(f64);
 
 impl PartialEq for TotalF64 {

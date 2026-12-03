@@ -146,8 +146,11 @@ pub struct ResultsTable {
     column_filters: ColumnFilters,
     /// Bumped per change of `column_filters`, so the tab knows to filter again.
     column_filters_revision: u64,
+    /// Bumped per change of `sort`, so the tab knows to order the rows again.
+    sort_revision: u64,
     /// The open header menu.
     column_menu: Option<Entity<ColumnMenu>>,
+    /// The sort asked for; `order` follows it once the tab has sorted off the UI thread.
     sort: Option<(usize, ColumnSort)>,
     /// Row numbers of `result` as the grid shows them, after the filter and the sort; the rows are not copied.
     order: Option<Arc<Vec<usize>>>,
@@ -208,11 +211,28 @@ impl ResultsTable {
         self.clear_selected();
     }
 
-    /// Keeps only `rows` of the result, or every row for `None`.
-    pub fn set_filtered(&mut self, rows: Option<Vec<usize>>) {
-        self.filtered = rows.map(Arc::new);
-        self.order = shown_order(&self.result, self.filtered.as_ref(), self.sort);
+    /// Shows `rows` worked out for `sort`; false and unchanged if the grid has since got another result or sort.
+    pub fn show_rows(&mut self, result: &Arc<ResultSet>, sort: Sort, rows: ShownRows) -> bool {
+        if !Arc::ptr_eq(&self.result, result) || self.sort != sort {
+            return false;
+        }
+        self.filtered = rows.filtered;
+        self.order = rows.order;
         self.clear_selected();
+        true
+    }
+
+    /// The rows the filters keep, as the grid shows them now.
+    pub fn filtered(&self) -> Option<Arc<Vec<usize>>> {
+        self.filtered.clone()
+    }
+
+    pub fn sort(&self) -> Sort {
+        self.sort
+    }
+
+    pub fn sort_revision(&self) -> u64 {
+        self.sort_revision
     }
 
     /// The rows the grid shows, in its order; `None` when that is every row as it arrived.
@@ -391,10 +411,19 @@ impl ResultsTable {
             .child(last)
     }
 
+    /// Asks for a sort; the grid keeps its order until the tab hands it the sorted rows.
     pub fn sort_by(&mut self, column_index: usize, sort: ColumnSort) {
         self.sort = Some((column_index, sort));
-        self.order = shown_order(&self.result, self.filtered.as_ref(), self.sort);
-        self.clear_selected();
+        self.sort_revision += 1;
+    }
+
+    /// Sorts on this thread, as the tab does off it.
+    #[cfg(test)]
+    fn sort_now(&mut self, column_index: usize, sort: ColumnSort) {
+        self.sort_by(column_index, sort);
+        let result = self.result.clone();
+        let rows = ShownRows::new(&result, self.filtered.clone(), self.sort);
+        assert!(self.show_rows(&result, self.sort, rows));
     }
 
     /// A press on a row number selects that whole row, or with Shift every row from the anchor.
@@ -854,40 +883,81 @@ fn row_number_column() -> Column {
         .selectable(false)
 }
 
+/// The column the grid is sorted by, and which way.
+pub type Sort = Option<(usize, ColumnSort)>;
+
+/// The rows the grid shows: those the filters keep and the order to show them in.
+#[derive(Debug, Default)]
+pub struct ShownRows {
+    filtered: Option<Arc<Vec<usize>>>,
+    order: Option<Arc<Vec<usize>>>,
+}
+
+impl ShownRows {
+    /// Orders `filtered`; slow for a large sorted result, so not for the UI thread.
+    pub fn new(result: &ResultSet, filtered: Option<Arc<Vec<usize>>>, sort: Sort) -> Self {
+        let order = shown_order(result, filtered.as_deref().map(Vec::as_slice), sort)
+            .map(Arc::new)
+            .or_else(|| filtered.clone());
+        Self { filtered, order }
+    }
+
+    /// Whether [`ShownRows::new`] has no sorting to do.
+    pub fn is_unsorted(sort: Sort) -> bool {
+        matches!(sort, None | Some((_, ColumnSort::Default)))
+    }
+}
+
 /// The row numbers the grid shows: the filtered rows, ordered by the sorted
-/// column. `None` shows every row as it arrived.
-fn shown_order(
-    result: &ResultSet,
-    filtered: Option<&Arc<Vec<usize>>>,
-    sort: Option<(usize, ColumnSort)>,
-) -> Option<Arc<Vec<usize>>> {
+/// column. `None` when the rows keep the order they arrived in.
+fn shown_order(result: &ResultSet, filtered: Option<&[usize]>, sort: Sort) -> Option<Vec<usize>> {
     let (column_index, descending) = match sort {
-        None | Some((_, ColumnSort::Default)) => return filtered.cloned(),
+        None | Some((_, ColumnSort::Default)) => return None,
         Some((column_index, ColumnSort::Ascending)) => (column_index, false),
         Some((column_index, ColumnSort::Descending)) => (column_index, true),
     };
-    let value = |row: usize| result.rows.get(row).and_then(|row| row.get(column_index));
-    let mut order: Vec<usize> = match filtered {
-        Some(rows) => rows.to_vec(),
-        None => (0..result.rows.len()).collect(),
+    // Keys built once: a decimal parsed per comparison made a sort of a million rows take seconds.
+    let keyed = |row: usize| {
+        let key = result
+            .rows
+            .get(row)
+            .and_then(|row| row.get(column_index))
+            .map(Value::sort_key);
+        (key, row)
     };
-    // Stable, so rows that tie keep the order the server sent.
-    order.sort_by(|left, right| {
-        let ordering = match (value(*left), value(*right)) {
-            (Some(left), Some(right)) => left.compare(right),
-            (left, right) => left.is_some().cmp(&right.is_some()),
-        };
-        if descending {
-            ordering.reverse()
-        } else {
-            ordering
-        }
-    });
-    Some(Arc::new(order))
+    let mut keys: Vec<_> = match filtered {
+        Some(rows) => rows.iter().copied().map(keyed).collect(),
+        None => (0..result.rows.len()).map(keyed).collect(),
+    };
+    // The row number breaks ties both ways, so rows that tie keep the order the server sent.
+    if descending {
+        keys.sort_unstable_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
+    } else {
+        keys.sort_unstable();
+    }
+    Some(keys.into_iter().map(|(_, row)| row).collect())
 }
 
 /// Rows the column filters keep that contain `needle`, which must be lowercase.
 pub fn matching_rows(result: &ResultSet, needle: &str, filters: &ColumnFilters) -> Vec<usize> {
+    // Numbers are written into one buffer; text is searched where it lies.
+    let mut number = String::new();
+    let mut contains_needle = |value: &Value| match value {
+        Value::Decimal(text)
+        | Value::Text(text)
+        | Value::Date(text)
+        | Value::Time(text)
+        | Value::Timestamp(text) => contains_lowercase(text, needle),
+        Value::Null => contains_lowercase("NULL", needle),
+        Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Bytes(_) => {
+            use std::fmt::Write as _;
+            number.clear();
+            if let Err(error) = write!(number, "{value}") {
+                tracing::debug!(%error, "could not write a value to search it");
+            }
+            contains_lowercase(&number, needle)
+        }
+    };
     result
         .rows
         .iter()
@@ -896,13 +966,25 @@ pub fn matching_rows(result: &ResultSet, needle: &str, filters: &ColumnFilters) 
             let kept = filters
                 .iter()
                 .all(|(column, filter)| row.get(*column).is_some_and(|value| filter.keeps(value)));
-            kept && (needle.is_empty()
-                || row
-                    .iter()
-                    .any(|value| value.to_string().to_lowercase().contains(needle)))
+            kept && (needle.is_empty() || row.iter().any(&mut contains_needle))
         })
         .map(|(index, _)| index)
         .collect()
+}
+
+/// Whether `text` contains `needle`, ignoring case; `needle` must be lowercase.
+/// ASCII text is compared in place; other text is lowercased first, as some
+/// letters change length.
+fn contains_lowercase(text: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if !(text.is_ascii() && needle.is_ascii()) {
+        return text.to_lowercase().contains(needle);
+    }
+    text.as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 /// A value as it is copied: all of it, and nothing for NULL.
@@ -1046,7 +1128,7 @@ mod tests {
         )));
         assert_eq!(table.copy_selected(Headers::Include), CopiedRows::Nothing);
         table.press_cell(0, 0, false);
-        table.sort_by(0, ColumnSort::Descending);
+        table.sort_now(0, ColumnSort::Descending);
         // Sorting clears the selection: its grid rows now show other rows.
         assert_eq!(table.copy_selected(Headers::Omit), CopiedRows::Nothing);
         table.press_cell(0, 0, false);
@@ -1145,12 +1227,87 @@ mod tests {
         table.drag_to(2, 1, true);
         assert_eq!(summary(&table).unwrap(), "Count 1");
         // Sorted rows are read through the grid's order.
-        table.sort_by(0, ColumnSort::Ascending);
+        table.sort_now(0, ColumnSort::Ascending);
         table.press_cell(0, 0, false);
         table.drag_to(1, 0, true);
         assert_eq!(summary(&table).unwrap(), "Count 2 · Sum 233.7 · Avg 116.85");
         table.press_column(0, false);
         assert_eq!(summary(&table).unwrap(), "amount");
+    }
+
+    #[test]
+    fn searches_values_ignoring_case_without_formatting_text() {
+        assert!(contains_lowercase("Customer NAME", "r na"));
+        assert!(contains_lowercase("ÉCOLE", "éc"));
+        assert!(contains_lowercase("anything", ""));
+        assert!(!contains_lowercase("ab", "abc"));
+        let result = ResultSet::new(
+            ["d", "t", "x", "b"]
+                .iter()
+                .map(|name| sql_db::Column {
+                    name: (*name).to_owned(),
+                    type_name: String::new(),
+                })
+                .collect(),
+            vec![
+                vec![
+                    Value::Decimal("12.50".to_owned()),
+                    Value::Date("2026-03-01".to_owned()),
+                    Value::Float(0.25),
+                    Value::Bytes(vec![0xAB]),
+                ],
+                vec![
+                    Value::Int(-7),
+                    Value::Text("Straße".to_owned()),
+                    Value::Bool(true),
+                    Value::Null,
+                ],
+            ],
+        );
+        let found = |needle: &str| matching_rows(&result, needle, &ColumnFilters::new());
+        assert_eq!(found("2.5"), [0]);
+        assert_eq!(found("03-01"), [0]);
+        assert_eq!(found("0.25"), [0]);
+        assert_eq!(found("0xab"), [0]);
+        assert_eq!(found("-7"), [1]);
+        assert_eq!(found("straße"), [1]);
+        assert_eq!(found("null"), [1]);
+        assert_eq!(found("1"), [0, 1]);
+    }
+
+    #[test]
+    fn a_sorted_answer_for_an_old_result_or_sort_is_dropped() {
+        let numbers = |values: &[i64]| {
+            Arc::new(ResultSet::new(
+                vec![sql_db::Column {
+                    name: "n".to_owned(),
+                    type_name: "int".to_owned(),
+                }],
+                values
+                    .iter()
+                    .map(|value| vec![Value::Int(*value)])
+                    .collect(),
+            ))
+        };
+        let mut table = ResultsTable::default();
+        let old = numbers(&[2, 1]);
+        table.set_result(old.clone());
+        table.sort_by(0, ColumnSort::Ascending);
+        let sort = table.sort();
+        let sorted = ShownRows::new(&old, None, sort);
+        // The grid keeps its rows until the sorted ones arrive.
+        assert_eq!(table.shown_rows(), None);
+        table.set_result(numbers(&[2, 1]));
+        assert!(!table.show_rows(&old, sort, sorted));
+        assert_eq!(table.shown_rows(), None);
+        let current = table.result.clone();
+        table.sort_by(0, ColumnSort::Descending);
+        let stale = ShownRows::new(&current, None, sort);
+        assert!(!table.show_rows(&current, sort, stale));
+        let sort = table.sort();
+        let sorted = ShownRows::new(&current, None, sort);
+        assert!(table.show_rows(&current, sort, sorted));
+        assert_eq!(table.shown_rows().as_deref(), Some(&vec![0, 1]));
     }
 
     #[test]
@@ -1168,7 +1325,8 @@ mod tests {
             ],
         );
         let order = |filtered: Option<Vec<usize>>, sort| {
-            shown_order(&result, filtered.map(Arc::new).as_ref(), Some((0, sort)))
+            ShownRows::new(&result, filtered.map(Arc::new), Some((0, sort)))
+                .order
                 .map(|order| order.to_vec())
         };
         assert_eq!(order(None, ColumnSort::Default), None);

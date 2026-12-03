@@ -217,8 +217,10 @@ pub struct QueryTab {
     last_window: TabWindow,
     /// Text a row must contain to stay in the grid.
     filter_input: Entity<InputState>,
-    /// Pending filter pass; replacing it restarts the delay.
-    filter_task: Option<Task<()>>,
+    /// Pending filter and sort pass; replacing it restarts the delay.
+    rows_task: Option<Task<()>>,
+    /// The filter text or column filters changed since the grid's rows were filtered.
+    filter_stale: bool,
     /// What the selected cells add up to, under the grid.
     selection_stats: Option<SelectionStats>,
     /// The selection those are for, or are being computed for.
@@ -226,6 +228,8 @@ pub struct QueryTab {
     summary_task: Option<Task<()>>,
     /// The grid's column filters the rows were last filtered by.
     seen_column_filters: u64,
+    /// The grid's sort the rows were last ordered by.
+    seen_sort: u64,
     /// The next run ignores the row limit ("Run again without limit").
     without_row_limit: bool,
     /// The last run left a transaction open on this tab's connection.
@@ -331,11 +335,13 @@ impl QueryTab {
             grid_keys: GridKeys::default(),
             last_window: TabWindow::default(),
             filter_input,
-            filter_task: None,
+            rows_task: None,
+            filter_stale: false,
             selection_stats: None,
             summarized: None,
             summary_task: None,
             seen_column_filters: 0,
+            seen_sort: 0,
             without_row_limit: false,
             open_transaction: false,
             last_run: None,

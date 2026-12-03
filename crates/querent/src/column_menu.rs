@@ -21,6 +21,7 @@ use gpui_kit::{
 };
 use sql_db::{ResultSet, Value};
 
+use crate::cell_stats::group_digits;
 use crate::results_table::{ResultsTable, single_line};
 
 /// Hovering a header with this group shows its menu button.
@@ -29,6 +30,8 @@ pub const COLUMN_HEADER_GROUP: &str = "column-header";
 const MENU_WIDTH_REMS: f32 = 17.5;
 const ROW_HEIGHT_REMS: f32 = 1.75;
 const MAX_VISIBLE_ROWS: u8 = 9;
+/// Values the list shows, as in Excel; a search still looks through all of them.
+const MAX_LISTED_VALUES: usize = 10_000;
 
 /// What makes two cells of a column the same value; `None` is NULL.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -83,13 +86,24 @@ impl ColumnFilter {
 #[derive(Debug, Clone)]
 struct DistinctValue {
     key: CellKey,
-    label: SharedString,
 }
 
 impl DistinctValue {
+    fn text(&self) -> &str {
+        self.key.0.as_deref().unwrap_or("NULL")
+    }
+
     fn matches(&self, needle: &str) -> bool {
-        let text = self.key.0.as_deref().unwrap_or(&self.label);
-        text.to_lowercase().contains(needle)
+        self.text().to_lowercase().contains(needle)
+    }
+
+    /// Built as a row is drawn, not for every value of a column of unique ids.
+    fn label(&self) -> SharedString {
+        match self.key.0.as_deref() {
+            Some("") => "(empty)".into(),
+            Some(text) => single_line(text),
+            None => "NULL".into(),
+        }
     }
 }
 
@@ -100,17 +114,10 @@ fn distinct_values(result: &ResultSet, column: usize) -> Vec<DistinctValue> {
         first_seen.entry(CellKey::from(value)).or_insert(value);
     }
     let mut values: Vec<(CellKey, &Value)> = first_seen.into_iter().collect();
-    values.sort_by(|(_, left), (_, right)| left.compare(right));
+    values.sort_by_cached_key(|(_, value)| value.sort_key());
     values
         .into_iter()
-        .map(|(key, value)| DistinctValue {
-            label: match key.0.as_deref() {
-                Some("") => "(empty)".into(),
-                Some(text) => single_line(text),
-                None => value.to_string().into(),
-            },
-            key,
-        })
+        .map(|(key, _)| DistinctValue { key })
         .collect()
 }
 
@@ -345,18 +352,19 @@ impl ColumnMenu {
                 let index = *self.found.get(position)?;
                 let value = values.get(index)?;
                 let is_null = value.key.0.is_none();
+                let label = value.label();
                 Some(
                     value_row(
                         Checkbox::new(("column-value", index))
                             .checked(!self.unticked.contains(&index))
-                            .accessibility_label(value.label.clone())
+                            .accessibility_label(label.clone())
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle(index, cx))),
                         div()
                             .id(("column-value-label", index))
                             .when(is_null, |label| {
                                 label.text_color(cx.theme().muted_foreground)
                             })
-                            .child(value.label.clone())
+                            .child(label)
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle(index, cx))),
                     )
                     .into_any_element(),
@@ -402,7 +410,8 @@ fn value_row(
 
 impl Render for ColumnMenu {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let visible_rows = u8::try_from(self.found.len())
+        let listed = self.found.len().min(MAX_LISTED_VALUES);
+        let visible_rows = u8::try_from(listed)
             .unwrap_or(MAX_VISIBLE_ROWS)
             .min(MAX_VISIBLE_ROWS);
         let muted = cx.theme().muted_foreground;
@@ -417,7 +426,7 @@ impl Render for ColumnMenu {
                 .child(
                     uniform_list(
                         "column-values",
-                        self.found.len(),
+                        listed,
                         cx.processor(|this, range: Range<usize>, _, cx| {
                             this.render_values(range, cx)
                         }),
@@ -450,6 +459,13 @@ impl Render for ColumnMenu {
                     .prefix(Icon::new(LucideIcon::Search).small()),
             )
             .child(list)
+            .children((self.found.len() > listed).then(|| {
+                div().px_2().text_xs().text_color(muted).child(format!(
+                    "Showing the first {} of {} values; search to find the rest",
+                    group_digits(&listed.to_string()),
+                    group_digits(&self.found.len().to_string())
+                ))
+            }))
             .children(
                 self.truncated
                     .then(|| note("Only values in the rows that were loaded")),
@@ -549,7 +565,7 @@ mod tests {
         let labels = |values: Vec<Value>| -> Vec<String> {
             distinct_values(&result(values), 0)
                 .iter()
-                .map(|value| value.label.to_string())
+                .map(|value| value.label().to_string())
                 .collect()
         };
         assert_eq!(

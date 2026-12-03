@@ -24,7 +24,10 @@ use sql_db::{Headers, QueryOutput, ResultSet};
 use super::{CancelQuery, ExportCsv, ExportJson, QueryState, QueryTab, ResultView};
 use crate::KEY_CONTEXT;
 use crate::cell_stats::{SelectionStats, group_digits, summarize};
-use crate::results_table::{CopiedRows, CopySelection, CopySelectionWithHeaders, matching_rows};
+use crate::results_table::{
+    ColumnFilters, CopiedRows, CopySelection, CopySelectionWithHeaders, ShownRows, Sort,
+    matching_rows,
+};
 
 /// Wait after the last key before the grid is filtered.
 const FILTER_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
@@ -44,6 +47,14 @@ impl ExportFormat {
             Self::Json => "json",
         }
     }
+}
+
+/// Which rows of a result pass the filters.
+enum RowFilter {
+    /// The rows the grid already keeps; `None` is every row.
+    Keep(Option<Arc<Vec<usize>>>),
+    /// Rows that contain the lowercase text and pass the column filters.
+    Matching(String, ColumnFilters),
 }
 
 /// Messages drawn at once; a loop of `PRINT`s can produce far more.
@@ -92,48 +103,103 @@ impl QueryTab {
 
     /// Narrows the grid to the rows that contain the filter text, off the UI thread.
     pub(super) fn schedule_filter(&mut self, cx: &mut Context<Self>) {
-        let needle = self.filter_input.read(cx).value().trim().to_lowercase();
+        self.filter_stale = true;
+        self.schedule_rows(cx);
+    }
+
+    /// Works out the rows the grid shows and their order off the UI thread,
+    /// since sorting a million rows takes a while; the grid keeps its rows until then.
+    fn schedule_rows(&mut self, cx: &mut Context<Self>) {
         let Some(result) = self.shown_result.clone() else {
-            self.filter_task = None;
+            self.rows_task = None;
             return;
         };
-        let filters = self.results.read(cx).delegate().column_filters().clone();
-        if needle.is_empty() && filters.is_empty() {
-            self.filter_task = None;
-            self.apply_filter(None, cx);
+        let table = self.results.read(cx).delegate();
+        let sort = table.sort();
+        let filter = if self.filter_stale {
+            let needle = self.filter_input.read(cx).value().trim().to_lowercase();
+            let filters = table.column_filters().clone();
+            RowFilter::Matching(needle, filters)
+        } else {
+            RowFilter::Keep(table.filtered())
+        };
+        let filter = match filter {
+            RowFilter::Matching(needle, filters) if needle.is_empty() && filters.is_empty() => {
+                RowFilter::Keep(None)
+            }
+            filter @ (RowFilter::Matching(..) | RowFilter::Keep(_)) => filter,
+        };
+        if let RowFilter::Keep(filtered) = &filter
+            && ShownRows::is_unsorted(sort)
+        {
+            self.rows_task = None;
+            let rows = ShownRows::new(&result, filtered.clone(), sort);
+            self.show_rows(&result, sort, rows, cx);
             return;
         }
-        self.filter_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(FILTER_DELAY).await;
+        self.rows_task = Some(cx.spawn(async move |this, cx| {
+            if matches!(filter, RowFilter::Matching(..)) {
+                cx.background_executor().timer(FILTER_DELAY).await;
+            }
             let rows = cx
                 .background_executor()
                 .spawn({
                     let result = result.clone();
-                    async move { matching_rows(&result, &needle, &filters) }
+                    async move {
+                        let filtered = match filter {
+                            RowFilter::Keep(filtered) => filtered,
+                            RowFilter::Matching(needle, filters) => {
+                                Some(Arc::new(matching_rows(&result, &needle, &filters)))
+                            }
+                        };
+                        ShownRows::new(&result, filtered, sort)
+                    }
                 })
                 .await;
-            let applied = this.update(cx, |this, cx| {
-                // Another result may be in the grid by now.
-                let current = this
-                    .shown_result
-                    .as_ref()
-                    .is_some_and(|shown| Arc::ptr_eq(shown, &result));
-                if current {
-                    this.apply_filter(Some(rows), cx);
-                }
-            });
+            let applied = this.update(cx, |this, cx| this.show_rows(&result, sort, rows, cx));
             if let Err(error) = applied {
                 tracing::debug!(%error, "tab closed before the rows were filtered");
             }
         }));
     }
 
-    /// Filters again when a header menu changed what its column keeps.
+    fn show_rows(
+        &mut self,
+        result: &Arc<ResultSet>,
+        sort: Sort,
+        rows: ShownRows,
+        cx: &mut Context<Self>,
+    ) {
+        // Another result may be in the grid by now.
+        let current = self
+            .shown_result
+            .as_ref()
+            .is_some_and(|shown| Arc::ptr_eq(shown, result));
+        if !current {
+            return;
+        }
+        let shown = self.results.update(cx, |table, cx| {
+            let shown = table.delegate_mut().show_rows(result, sort, rows);
+            cx.notify();
+            shown
+        });
+        if shown {
+            self.filter_stale = false;
+        }
+        cx.notify();
+    }
+
+    /// Filters or sorts again when a header menu changed the column filters or the sort.
     pub(super) fn on_grid_changed(&mut self, cx: &mut Context<Self>) {
-        let revision = self.results.read(cx).delegate().column_filters_revision();
-        if revision != self.seen_column_filters {
-            self.seen_column_filters = revision;
+        let table = self.results.read(cx).delegate();
+        let (filters, sort) = (table.column_filters_revision(), table.sort_revision());
+        if filters != self.seen_column_filters {
+            self.seen_column_filters = filters;
+            self.seen_sort = sort;
             self.schedule_filter(cx);
+        } else if sort != self.seen_sort {
+            self.seen_sort = sort;
+            self.schedule_rows(cx);
         }
         self.summarize_selection(cx);
         self.refresh_chart(cx);
@@ -182,14 +248,6 @@ impl QueryTab {
             ),
             CopiedRows::Text(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
         }
-    }
-
-    fn apply_filter(&mut self, rows: Option<Vec<usize>>, cx: &mut Context<Self>) {
-        self.results.update(cx, |table, cx| {
-            table.delegate_mut().set_filtered(rows);
-            cx.notify();
-        });
-        cx.notify();
     }
 
     /// Puts the cursor at the start of a 1-based line of the editor.
