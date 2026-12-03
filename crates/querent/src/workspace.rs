@@ -191,7 +191,7 @@ impl Workspace {
             }),
             close_confirmed: false,
             _sign_in_prompts: crate::sign_in::show_prompts(window, cx),
-            _startup_notices: Self::show_unsaved_config(window, cx),
+            _startup_notices: Self::show_startup_notices(window, cx),
         };
         crate::updater::check_on_start(window, cx);
         // Closing the last window may drop the workspace before quit hooks run.
@@ -251,8 +251,9 @@ impl Workspace {
         .detach();
     }
 
-    /// Says once which config file is not being saved, so changes are not lost unnoticed.
-    fn show_unsaved_config(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+    /// Offers the last crash's report, and says once which config file is not
+    /// being saved, so changes are not lost unnoticed.
+    fn show_startup_notices(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         let unsaved: Vec<&str> = [
             ("settings.toml", crate::settings::are_saved(cx)),
             ("connections.toml", connections::are_saved(cx)),
@@ -262,6 +263,9 @@ impl Workspace {
         .collect();
         // Shown from a task: the window has no notification layer until it is open.
         cx.spawn_in(window, async move |_, cx| {
+            if cx.update(crate::crash::show_pending).is_err() {
+                return;
+            }
             for file in unsaved {
                 let shown = cx.update(|window, cx| {
                     window.push_notification(

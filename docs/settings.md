@@ -49,4 +49,13 @@ The status line shows the server's state; a server that stops restarts on next u
   session.json       # open tabs and their text
   history.jsonl      # every run
   themes/            # extra theme files
+  logs/
+    querent.log      # this log, then querent.1.log to querent.3.log, 2 MB each
+    crash-*.log      # a crash report: the panic, a backtrace and the log's last lines
 ```
+
+## Logs and crash reports
+
+The log holds startup, warnings and errors: no SQL, connection strings or secrets. A crash report keeps the panic message only up to its first `: ` and hides quoted text, since the rest may be SQL. `RUST_LOG` changes only what goes to stderr.
+
+After a crash, the next start offers to open or delete the report. The newest five reports are kept.

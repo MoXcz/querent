@@ -8,6 +8,7 @@ mod column_menu;
 mod command_palette;
 mod connection_form;
 mod connections;
+mod crash;
 mod database_picker;
 mod dbt_explorer;
 mod file_explorer;
@@ -38,7 +39,6 @@ use gpui_kit::{
     WindowOptions, px, size,
 };
 use sql_text::grid_keys::GridMotion;
-use tracing_subscriber::EnvFilter;
 
 use crate::command_palette::{OpenCommandPalette, OpenSettings};
 use crate::query_tab::{
@@ -62,13 +62,8 @@ const GRID_CONTEXT: &str = "SqlEditor > DataTable";
 const PALETTE_CONTEXT: &str = "Command";
 
 fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            // mssql_tds logs every server error at ERROR; the UI already shows them.
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info,mssql_tds=off")),
-        )
-        .init();
+    // The legacy move runs before logging starts, so the log lands in the folder in use.
+    crash::init(sql_config::settings::config_dir_moving_legacy().as_deref());
 
     let runtime = tokio_bridge::TokioRuntime::new()?;
 
