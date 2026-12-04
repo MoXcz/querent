@@ -2,6 +2,21 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
+## 0.9.1
+
+### Window
+
+- On Linux and Windows, Querent draws its own title bar with the sidebar toggle and Settings: drag it to move the window, double-click it to maximize, and use its window buttons. On GNOME this gives Querent a title bar and buttons it did not have. **System title bar** in Settings lets the Linux window manager draw them instead. macOS keeps its native title bar. `Ctrl+Shift+B` still shows or hides the sidebar.
+
+### Windows
+
+- A per-user installer, `querent-vX.Y.Z-x86_64-windows-setup.exe`, needs no administrator rights. It installs Querent and `querent-cli` into `%LOCALAPPDATA%\Programs\Querent`, adds a Start menu entry, and can add the folder to PATH. Updates replace both programs there.
+
+### Other
+
+- Profiles group the digits of number minimums and maximums.
+- Built with Rust 1.100 and the newest versions of every dependency, including gpui-kit 0.12.
+
 ## 0.9.0
 
 ### Profiles
