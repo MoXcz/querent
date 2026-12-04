@@ -2,6 +2,10 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
+## 0.9.2
+
+- Querent has an icon: a database cylinder whose tail makes it a Q. It shows on the Windows program and installer, in the taskbar, and in the Linux app launcher after `scripts/install-linux.sh`.
+
 ## 0.9.1
 
 ### Window
