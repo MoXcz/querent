@@ -2,6 +2,23 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
+## 0.11.0
+
+### Dashboards
+
+- A `.dash` file describes a dashboard: queries on your saved connections, each on its own, and cards, charts, tables and text that show them. Open one with `Ctrl+O`, from the file tree, or as `querent orders.dash`; it opens in its own window. See `docs/dashboards.md` and `docs/examples/orders.dash`.
+- Cards format their number as currency, percent, bytes, a duration or a plain number, with a note and a colored edge.
+- A `filter` makes a chart clickable: a click on a bar narrows every query that writes `$name` to that value.
+- Queries run on open, on Refresh and when the file changes on disk, never on a timer; at most four at once, each read-only and capped at the file's row limit. Closing the window cancels them on the server.
+- **Export HTML** saves the dashboard as one file with its charts as SVG.
+- **Open as notebook** shows a tab's `-- %%` cells as a dashboard, one panel per cell.
+- **Copy chart as dashboard plot** copies the last query and its chart as `.dash` blocks.
+- `querent` opens the files named on its command line.
+
+### Agents
+
+- `querent-cli check FILE` reports a dashboard's problems with their lines; `--run` also runs its queries and checks each plot's columns.
+
 ## 0.10.0
 
 ### Charts
