@@ -7019,6 +7019,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sql_config",
+ "sql_dash",
  "sql_db",
  "sql_dbt",
  "sql_iceberg",
@@ -7039,6 +7040,7 @@ version = "0.10.0"
 dependencies = [
  "serde_json",
  "sql_config",
+ "sql_dash",
  "sql_db",
  "sql_text",
  "tokio",
@@ -8527,6 +8529,18 @@ dependencies = [
  "sql_db",
  "sql_text",
  "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "sql_dash"
+version = "0.10.0"
+dependencies = [
+ "rusqlite",
+ "sql_db",
+ "sql_text",
+ "thiserror 2.0.21",
+ "tokio",
  "tracing",
 ]
 

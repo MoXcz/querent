@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sql_db", "crates/querent", "crates/querent_cli", "crates/sql_config", "crates/sql_lsp", "crates/sql_text", "crates/sql_dbt", "crates/sql_iceberg"]
+members = ["crates/sql_db", "crates/querent", "crates/querent_cli", "crates/sql_config", "crates/sql_lsp", "crates/sql_text", "crates/sql_dbt", "crates/sql_iceberg", "crates/sql_dash"]
 
 [workspace.package]
 edition = "2024"
@@ -16,6 +16,7 @@ sql_text = { path = "crates/sql_text" }
 sql_lsp = { path = "crates/sql_lsp" }
 sql_dbt = { path = "crates/sql_dbt" }
 sql_iceberg = { path = "crates/sql_iceberg" }
+sql_dash = { path = "crates/sql_dash" }
 anyhow = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "net", "fs"] }
