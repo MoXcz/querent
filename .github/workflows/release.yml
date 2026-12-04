@@ -78,6 +78,21 @@ jobs:
           cp target/release/querent-cli.exe "$cli"
           sha256sum "$cli" > "$cli.sha256"
 
+      # A per-user installer: no administrator rights, installs where the updater can write.
+      - name: Build the Windows installer
+        if: runner.os == 'Windows'
+        run: |
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          # x64compatible needs Inno Setup 6.3 or newer.
+          choco upgrade innosetup --no-progress -y
+          mkdir dist
+          cp target/release/querent.exe target/release/querent-cli.exe README.md LICENSE NOTICE.md dist/
+          setup="querent-$GITHUB_REF_NAME-${{ matrix.target }}-setup"
+          # Dashes, not slashes: Git Bash rewrites arguments that start with `/` as paths.
+          "$iscc" "-DAppVersion=${GITHUB_REF_NAME#v}" "-DSourceDir=$(cygpath -w "$PWD/dist")" \
+            "-DOutputName=$setup" "-O$(cygpath -w "$PWD")" "$(cygpath -w installer/querent.iss)"
+          sha256sum "$setup.exe" > "$setup.exe.sha256"
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: querent-${{ matrix.target }}
@@ -87,6 +102,7 @@ jobs:
             querent-*.sha256
             querent-cli-*-x86_64-linux
             querent-cli-*-x86_64-windows.exe
+            querent-*-setup.exe
           if-no-files-found: error
 
   release:
@@ -118,7 +134,7 @@ jobs:
           key="$RUNNER_TEMP/minisign.key"
           trap 'rm -f "$key"' EXIT
           (umask 077 && printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key")
-          for file in querent-*.tar.gz querent-*.zip querent-cli-*-x86_64-linux querent-cli-*-x86_64-windows.exe; do
+          for file in querent-*.tar.gz querent-*.zip querent-cli-*-x86_64-linux querent-cli-*-x86_64-windows.exe querent-*-setup.exe; do
             rsign sign -W -s "$key" -t "$file" "$file" < /dev/null
             rsign verify -p crates/querent/minisign.pub "$file"
           done
@@ -149,3 +165,4 @@ jobs:
             querent-*.minisig
             querent-cli-*-x86_64-linux
             querent-cli-*-x86_64-windows.exe
+            querent-*-setup.exe

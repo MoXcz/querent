@@ -38,6 +38,12 @@ const BINARY_NAME: &str = if cfg!(windows) {
     "querent"
 };
 
+const CLI_FILE_NAME: &str = if cfg!(windows) {
+    "querent-cli.exe"
+} else {
+    "querent-cli"
+};
+
 /// Identifies the update notification, so each step replaces the last.
 struct UpdateNotice;
 
@@ -231,6 +237,14 @@ fn install(update: Update, download: Download, window: &mut Window, cx: &mut App
         .await
         .context("the install task stopped")??;
         // The app is replaced by now; a querent-cli failure only warns.
+        // The Windows installer puts querent-cli beside the app without recording it.
+        let cli_path = cli_path.or_else(|| {
+            if !cfg!(windows) {
+                return None;
+            }
+            let app = std::env::current_exe().ok()?;
+            Some(app.parent()?.join(CLI_FILE_NAME))
+        });
         let Some(cli_path) = cli_path.filter(|path| is_cli_path(path)) else {
             return Ok(None);
         };

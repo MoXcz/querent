@@ -4,7 +4,7 @@ A desktop SQL editor written in Rust on [gpui](https://www.gpui.rs). It runs que
 
 ## Install
 
-Download a release for Linux (`.tar.gz`) or Windows (`.zip` with `querent.exe`) from the GitHub releases page, or build from source:
+On Windows, run `querent-vX.Y.Z-x86_64-windows-setup.exe` from the GitHub releases page. It needs no administrator rights: it installs Querent and `querent-cli` into `%LOCALAPPDATA%\Programs\Querent`, adds a Start menu entry, and can add the folder to PATH. A `.zip` with `querent.exe` and a Linux `.tar.gz` are there too, or build from source:
 
 ```sh
 cargo run --release

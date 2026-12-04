@@ -59,3 +59,25 @@ jobs:
       # Reads the ignored advisories, with their reasons, from .cargo/audit.toml.
       - name: Audit dependencies
         run: cargo audit
+
+  # Builds the Windows installer from placeholder files, so a broken script
+  # fails here instead of in the release job.
+  installer:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Build the installer from placeholders
+        run: |
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          # x64compatible needs Inno Setup 6.3 or newer.
+          choco upgrade innosetup --no-progress -y
+          mkdir dist
+          for file in querent.exe querent-cli.exe; do echo placeholder > "dist/$file"; done
+          cp README.md LICENSE NOTICE.md dist/
+          "$iscc" "-DAppVersion=0.0.0" "-DSourceDir=$(cygpath -w "$PWD/dist")" \
+            "-DOutputName=querent-setup-check" "-O$(cygpath -w "$PWD")" "$(cygpath -w installer/querent.iss)"
+          test -f querent-setup-check.exe

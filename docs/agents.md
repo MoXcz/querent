@@ -4,7 +4,7 @@
 
 ## Install
 
-In Querent, run **Install querent-cli** from the command palette, or press Install under Settings > Updates. It downloads the `querent-cli` built for the same version, checks its minisign signature, and puts it in `~/.local/bin` on Linux or `%LOCALAPPDATA%\Programs\Querent` on Windows; the notification says when that folder is not on `PATH`. Each Querent update replaces that copy too.
+The Windows installer puts `querent-cli` beside Querent and can add that folder to PATH. Otherwise, in Querent, run **Install querent-cli** from the command palette, or press Install under Settings > Updates. It downloads the `querent-cli` built for the same version, checks its minisign signature, and puts it in `~/.local/bin` on Linux or `%LOCALAPPDATA%\Programs\Querent` on Windows; the notification says when that folder is not on `PATH`. Each Querent update replaces that copy too.
 
 Each release also has the bare binaries (`querent-cli-vX.Y.Z-x86_64-linux`, `querent-cli-vX.Y.Z-x86_64-windows.exe`) with `.sha256` and `.minisig` files, for installing by hand.
 
