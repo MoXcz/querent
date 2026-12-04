@@ -393,7 +393,7 @@ async fn browser(
     let verifier = random_token()?;
     let state = random_token()?;
     let redirect_uri = format!("http://localhost:{}", listener.port);
-    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let challenge = code_challenge(&verifier);
     let mut url = url::Url::parse(&endpoint(request, "authorize"))
         .map_err(|error| QueryError::Auth(error.to_string()))?;
     url.query_pairs_mut()
@@ -576,9 +576,22 @@ fn random_token() -> Result<String, QueryError> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
+/// PKCE's S256 challenge for `verifier` (RFC 7636).
+fn code_challenge(verifier: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_code_challenge_matches_rfc_7636() {
+        assert_eq!(
+            code_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
 
     #[test]
     fn reads_the_redirect() {

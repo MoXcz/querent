@@ -510,7 +510,7 @@ impl SeriesPlot {
             .collect();
         let background = cx.theme().background;
         // One layer, so the scene orders thousands of dots as a group.
-        window.paint_layer(bounds, |window| {
+        window.paint_layer(|window| {
             for data_point in &self.data.points {
                 let x = frame.x_of(data_point);
                 for (value, color) in data_point.values.iter().zip(&colors) {

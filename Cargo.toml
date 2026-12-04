@@ -4,6 +4,7 @@ members = ["crates/sql_db", "crates/querent", "crates/querent_cli", "crates/sql_
 
 [workspace.package]
 edition = "2024"
+rust-version = "1.100"
 version = "0.9.0"
 license = "GPL-3.0-or-later"
 publish = false
@@ -21,30 +22,30 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-mssql-tds = { version = "=0.4.0", default-features = false, features = ["integrated-auth"] }
+mssql-tds = { version = "=0.5.0", default-features = false, features = ["integrated-auth"] }
 azure_identity = "1"
 azure_core = "1"
-gpui-kit = { version = "=0.10.0", features = ["tree-sitter-sql"] }
+gpui-kit = { version = "=0.12.0", features = ["tree-sitter-sql"] }
 directories = "6"
-notify = "8"
+notify = "9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.9"
+toml = "1.2"
 csv = "1"
-tokio-postgres = "0.7.18"
+tokio-postgres = "0.7.19"
 postgres-native-tls = "0.5.3"
 native-tls = "0.2"
 futures-util = "0.3"
-snowflake-connector-rs = { version = "1.1.1", default-features = false, features = ["key-pair-auth"] }
+snowflake-connector-rs = { version = "1.2.0", default-features = false, features = ["key-pair-auth"] }
 tree-sitter = "0.26.13"
 tree-sitter-sequel = "0.3.13"
 lsp-types = "=0.97.0"
 sqlformat = "0.5"
 rusqlite = { version = "0.43.0", features = ["bundled", "column_decltype"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "form", "json"] }
-sha2 = "0.10"
-base64 = "0.22"
-getrandom = "0.3"
+sha2 = "0.11"
+base64 = "0.23"
+getrandom = "0.4"
 url = "2"
 keyring = "=4.2.0"
 semver = "1"
@@ -53,7 +54,7 @@ self-replace = "1.5"
 flate2 = "1"
 tar = "0.4"
 zip = { version = "9", default-features = false, features = ["deflate"] }
-ignore = "0.4.34"
+ignore = "0.4.35"
 regex = "1.13"
 trash = "5"
 iceberg = "0.11"
