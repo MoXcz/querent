@@ -2,6 +2,24 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
+## 0.10.0
+
+### Charts
+
+- **Stacked bar** piles each X's series into one bar, with their total in the tooltip.
+- **Histogram** counts rows in equal ranges of a number column, with round edges; a Split stacks the counts.
+- **Heatmap** puts X across and the Split's values down, and shades each cell by its value.
+
+### Profiles and plans
+
+- The Profile tab draws the distribution of each number column's loaded values.
+- **Run for actual plan** in the Plan tab runs one reading statement and shows each step's actual rows and time beside the estimate, on SQL Server, Fabric and PostgreSQL.
+
+### Agents
+
+- On PostgreSQL and SQLite connections, `querent-cli` lets a query call any function, since the server refuses writes there. On SQL Server, Fabric and Snowflake more common read-only functions pass the check.
+- `querent-cli explain --plan actual` returns the actual plan.
+
 ## 0.9.2
 
 - Querent has an icon: a database cylinder whose tail makes it a Q. It shows on the Windows program and installer, in the taskbar, and in the Linux app launcher after `scripts/install-linux.sh`.
