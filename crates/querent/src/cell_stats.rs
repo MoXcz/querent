@@ -195,6 +195,43 @@ pub fn profile_rows(result: &ResultSet) -> Profile {
     }
 }
 
+/// Per column, how many numbers fall in each of `bins` equal ranges from its
+/// smallest to its largest; `None` for a column that is not all numbers or
+/// holds one value.
+pub fn distributions(result: &ResultSet, bins: usize) -> Vec<Option<Vec<usize>>> {
+    (0..result.columns.len())
+        .map(|index| {
+            let numbers: Option<Vec<f64>> = result
+                .rows
+                .iter()
+                .filter_map(|row| row.get(index))
+                .filter(|value| **value != Value::Null)
+                .map(number)
+                .collect();
+            let numbers: Vec<f64> = numbers?.into_iter().filter(|n| n.is_finite()).collect();
+            let low = numbers.iter().copied().reduce(f64::min)?;
+            let high = numbers.iter().copied().reduce(f64::max)?;
+            if high <= low || bins == 0 {
+                return None;
+            }
+            let mut counts = vec![0_usize; bins];
+            let width = (high - low) / as_f64(bins);
+            for number in numbers {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "clamped to the bins"
+                )]
+                let bin = (((number - low) / width).floor().max(0.) as usize).min(bins - 1);
+                if let Some(count) = counts.get_mut(bin) {
+                    *count += 1;
+                }
+            }
+            Some(counts)
+        })
+        .collect()
+}
+
 fn as_u64(count: usize) -> u64 {
     u64::try_from(count).unwrap_or(u64::MAX)
 }
@@ -385,6 +422,20 @@ pub fn group_digits(number: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spreads_numbers_over_equal_ranges() {
+        let column = |name: &str| sql_db::Column {
+            name: name.to_owned(),
+            type_name: String::new(),
+        };
+        let rows = [0, 1, 2, 9, 10]
+            .into_iter()
+            .map(|number| vec![Value::Int(number), Value::Text("a".into()), Value::Int(3)])
+            .collect();
+        let result = ResultSet::new(vec![column("n"), column("t"), column("same")], rows);
+        assert_eq!(distributions(&result, 2), [Some(vec![3, 2]), None, None]);
+    }
 
     #[test]
     fn profiles_loaded_rows_like_the_server() {

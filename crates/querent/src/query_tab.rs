@@ -22,7 +22,9 @@ use gpui_kit::{
     Hsla, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Render,
     SharedString, Styled as _, Subscription, Task, Window, actions, div, px,
 };
-use sql_db::{CancelHandle, Connection, ConnectionConfig, QueryError, QueryOutput, ResultSet};
+use sql_db::{
+    CancelHandle, Connection, ConnectionConfig, PlanMode, QueryError, QueryOutput, ResultSet,
+};
 use sql_text::grid_keys::GridKeys;
 use sql_text::vim::{Buffer, Edit, Key, Mode, Vim};
 use tokio::sync::Mutex;
@@ -81,6 +83,8 @@ actions!(
         PasteSelectionOrLine,
         /// Show the estimated plan of the selection or the statement under the cursor.
         ExplainQuery,
+        /// Run the selection or the statement under the cursor and show its actual plan.
+        ExplainActual,
         /// Profile every column of the last query's result on the server.
         ProfileOnServer
     ]
@@ -1424,7 +1428,7 @@ impl QueryTab {
                     )
                     .disabled(running)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.explain(&ExplainQuery, window, cx);
+                        this.explain(PlanMode::Estimated, window, cx);
                     })),
             )
             .child(
@@ -1542,7 +1546,12 @@ impl Render for QueryTab {
             .on_action(cx.listener(Self::run_query))
             .on_action(cx.listener(Self::run_all))
             .on_action(cx.listener(Self::cancel_query))
-            .on_action(cx.listener(Self::explain))
+            .on_action(cx.listener(|this, _: &ExplainQuery, window, cx| {
+                this.explain(PlanMode::Estimated, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExplainActual, window, cx| {
+                this.explain(PlanMode::Actual, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ProfileOnServer, window, cx| {
                 this.profile_on_server(window, cx);
             }))

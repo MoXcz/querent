@@ -38,17 +38,19 @@ The **Chart** tab draws the rows the grid shows, so filters apply to it. Auto pi
 
 | Menu | Picks |
 | --- | --- |
-| Chart | Auto, Bar, Line, Area, Scatter or Pie |
+| Chart | Auto, Bar, Stacked bar, Line, Area, Scatter, Pie, Histogram or Heatmap |
 | X | the column along the axis, or the pie's slices |
 | Y | the number measured, or Rows to count them |
 | Sum | how the rows that share an X combine: Sum, Average, Count, Min or Max |
 | Split | a column whose values each get a series |
 
+A **stacked bar** piles each X's series into one bar; the tooltip adds their total. A **histogram** counts rows in about √n equal ranges of a number X, with round edges, and ignores Y; a Split stacks its counts. A **heatmap** puts X across and the Split's values down, shading each cell from the smallest value to the largest (up to 40 rows), so it needs a Split.
+
 A scatter chart draws each row and combines nothing. What a chart leaves out or merges is said next to its title: up to 8 series, 100 categories, 1,500 points on a line and 4,000 dots, and loaded rows only when the row limit cut the result.
 
 ### Profile
 
-The **Profile** tab describes every column at once: count, nulls, distinct values, minimum, the 25%, 50% and 75% quartiles of number columns, and maximum. It first covers the loaded rows. **Profile on server** runs the last query again inside one aggregate query per 48 columns, so the numbers cover every row the server has; Cancel stops it there. The button is also under a selected column's statistics, and in the command palette.
+The **Profile** tab describes every column at once: count, nulls, distinct values, minimum, the 25%, 50% and 75% quartiles of number columns, maximum, and for number columns the distribution of the loaded rows over 24 equal ranges. It first covers the loaded rows. **Profile on server** runs the last query again inside one aggregate query per 48 columns, so the numbers cover every row the server has; Cancel stops it there. The button is also under a selected column's statistics, and in the command palette.
 
 Only a run of one `SELECT` that returned one result can be profiled on the server, since the statement runs again. SQL Server cannot profile a query that ends in `ORDER BY`, starts with `WITH`, or returns two columns with one name or a column with none, since it wraps the query in a CTE. A type with no order (`bit`, `uuid` on PostgreSQL) gets no minimum or maximum, and one with no equality (`xml`, `json`) no distinct count.
 
@@ -63,7 +65,9 @@ Only a run of one `SELECT` that returned one result can be profiled on the serve
 | SQLite | `EXPLAIN QUERY PLAN` | no |
 | Snowflake | `EXPLAIN USING JSON` | partitions and bytes in the step's text |
 
-PostgreSQL, SQLite and Snowflake explain one statement at a time. An actual plan, which runs the statement, is not offered.
+PostgreSQL, SQLite and Snowflake explain one statement at a time.
+
+**Run for actual plan** in the Plan tab, or "Explain statement with an actual run" in the command palette, runs the statement and shows each step's actual rows next to the estimate, its time, and bars for its own share of the time. It takes one statement that only reads, and works on SQL Server and Fabric (`SET STATISTICS XML ON`) and PostgreSQL (`EXPLAIN (ANALYZE, FORMAT JSON)`); SQLite and Snowflake have none.
 
 ### Errors
 

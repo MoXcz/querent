@@ -14,14 +14,14 @@ use gpui_kit::{
     div, prelude::FluentBuilder as _, px, relative,
 };
 use sql_db::{
-    CancelHandle, Connection, ConnectionConfig, Plan, PlanNode, Profile, ProfileSource, QueryError,
-    ResultSet, Value,
+    CancelHandle, Connection, ConnectionConfig, Plan, PlanMode, PlanNode, Profile, ProfileSource,
+    QueryError, ResultSet, Value,
 };
 use tokio::sync::Mutex;
 
-use super::{ExplainQuery, QueryState, QueryTab, ResultView, SharedConnection};
+use super::{ExplainActual, ExplainQuery, QueryState, QueryTab, ResultView, SharedConnection};
 use crate::KEY_CONTEXT;
-use crate::cell_stats::{group_digits, profile_rows, rounded, shortened};
+use crate::cell_stats::{distributions, group_digits, profile_rows, rounded, shortened};
 use crate::tokio_bridge;
 
 /// Work sent to the server beside the runs: a profile or a plan.
@@ -55,10 +55,21 @@ impl<T> Job<T> {
 /// Outer error: the task died. Middle: connecting failed. Inner: the job failed.
 type JobOutcome<T> = anyhow::Result<Result<(SharedConnection, Result<T, QueryError>), QueryError>>;
 
+/// Bars in a column's distribution.
+const DISTRIBUTION_BINS: usize = 24;
+
+/// The loaded rows' profile and the result it describes.
+struct LocalProfile {
+    result: Arc<ResultSet>,
+    profile: Arc<Profile>,
+    /// Per column, numbers counted in equal ranges; `None` for other columns.
+    distributions: Arc<Vec<Option<Vec<usize>>>>,
+}
+
 #[derive(Default)]
 pub(super) struct ProfileState {
     /// The loaded rows' profile and the result it describes.
-    local: Option<(Arc<ResultSet>, Arc<Profile>)>,
+    local: Option<LocalProfile>,
     local_task: Option<Task<()>>,
     server: Job<Profile>,
     /// The result whose SQL the server profiled; a new result hides that profile.
@@ -96,7 +107,7 @@ impl QueryTab {
             .profile
             .local
             .as_ref()
-            .is_some_and(|(profiled, _)| Arc::ptr_eq(profiled, &result));
+            .is_some_and(|local| Arc::ptr_eq(&local.result, &result));
         if current {
             return;
         }
@@ -106,17 +117,36 @@ impl QueryTab {
                 .background_executor()
                 .spawn({
                     let result = result.clone();
-                    async move { profile_rows(&result) }
+                    async move {
+                        (
+                            profile_rows(&result),
+                            distributions(&result, DISTRIBUTION_BINS),
+                        )
+                    }
                 })
                 .await;
             let shown = this.update(cx, |this, cx| {
-                this.profile.local = Some((result, Arc::new(profile)));
+                let (profile, distributions) = profile;
+                this.profile.local = Some(LocalProfile {
+                    result,
+                    profile: Arc::new(profile),
+                    distributions: Arc::new(distributions),
+                });
                 cx.notify();
             });
             if let Err(error) = shown {
                 tracing::debug!(%error, "tab closed before its profile was built");
             }
         }));
+    }
+
+    /// The loaded rows' profile, when it is of the shown result.
+    fn current_local(&self) -> Option<&LocalProfile> {
+        let shown = self.shown_result.as_ref()?;
+        self.profile
+            .local
+            .as_ref()
+            .filter(|local| Arc::ptr_eq(&local.result, shown))
     }
 
     /// Why the shown result cannot be profiled on the server, if it cannot.
@@ -222,12 +252,7 @@ impl QueryTab {
     }
 
     /// Asks the server for the estimated plan of the selection or the statement under the cursor.
-    pub(super) fn explain(
-        &mut self,
-        _: &ExplainQuery,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn explain(&mut self, mode: PlanMode, window: &mut Window, cx: &mut Context<Self>) {
         self.view = ResultView::Plan;
         // Replacing the task would abort it, maybe with SHOWPLAN still on.
         if self.plan.job.is_running() {
@@ -257,7 +282,7 @@ impl QueryTab {
                 let plan = connection
                     .lock()
                     .await
-                    .explain(dialect, &sql, &cancel)
+                    .plan(dialect, &sql, mode, &cancel)
                     .await;
                 Ok::<_, QueryError>((connection, plan))
             }
@@ -371,22 +396,13 @@ impl QueryTab {
             Job::Done { value, elapsed } => (
                 Some(value.clone()),
                 format!(
-                    "On the server: {} rows in {:.2}s",
+                    "On the server: {} rows in {:.2}s; distributions of the loaded rows",
                     group_digits(&value.rows.to_string()),
                     elapsed.as_secs_f64()
                 ),
             ),
             Job::Idle | Job::Running { .. } | Job::Failed(_) => {
-                let local = self
-                    .profile
-                    .local
-                    .as_ref()
-                    .filter(|(profiled, _)| {
-                        self.shown_result
-                            .as_ref()
-                            .is_some_and(|shown| Arc::ptr_eq(profiled, shown))
-                    })
-                    .map(|(_, profile)| profile.clone());
+                let local = self.current_local().map(|local| local.profile.clone());
                 let truncated = self
                     .shown_result
                     .as_ref()
@@ -433,8 +449,11 @@ impl QueryTab {
                         this.profile_on_server(window, cx);
                     })),
             );
+        let distributions = self
+            .current_local()
+            .map_or_default(|local| local.distributions.clone());
         let body = match profile {
-            Some(profile) => profile_table(&profile, cx).into_any_element(),
+            Some(profile) => profile_table(&profile, &distributions, cx).into_any_element(),
             None => div().into_any_element(),
         };
         v_flex()
@@ -467,7 +486,12 @@ impl QueryTab {
             .border_b_1()
             .border_color(cx.theme().border)
             .text_xs()
-            .child(div().font_weight(FontWeight::MEDIUM).child("Estimated plan"))
+            .child(div().font_weight(FontWeight::MEDIUM).child(match job {
+                Job::Done { value, .. } if value.mode == PlanMode::Actual => "Actual plan",
+                Job::Idle | Job::Running { .. } | Job::Done { .. } | Job::Failed(_) => {
+                    "Estimated plan"
+                }
+            }))
             .child(
                 div()
                     .min_w_0()
@@ -502,7 +526,22 @@ impl QueryTab {
                     )
                     .disabled(job.is_running())
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.explain(&ExplainQuery, window, cx);
+                        this.explain(PlanMode::Estimated, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("explain-actual")
+                    .xsmall()
+                    .ghost()
+                    .label("Run for actual plan")
+                    .tooltip_with_action(
+                        "Runs the statement, one SELECT, and shows the rows and time of each step; SQL Server, Fabric and PostgreSQL",
+                        &ExplainActual,
+                        Some(KEY_CONTEXT),
+                    )
+                    .disabled(job.is_running())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.explain(PlanMode::Actual, window, cx);
                     })),
             );
         let body = match job {
@@ -615,7 +654,11 @@ const PROFILE_HEADERS: [&str; 10] = [
 ];
 const PROFILE_WIDTHS: [f32; 10] = [180., 110., 90., 110., 90., 140., 90., 90., 90., 140.];
 
-fn profile_table(profile: &Profile, cx: &App) -> impl IntoElement {
+fn profile_table(
+    profile: &Profile,
+    distributions: &[Option<Vec<usize>>],
+    cx: &App,
+) -> impl IntoElement {
     let muted = cx.theme().muted_foreground;
     let row = |cells: Vec<(SharedString, bool)>| {
         h_flex()
@@ -639,9 +682,10 @@ fn profile_table(profile: &Profile, cx: &App) -> impl IntoElement {
     let header = row(PROFILE_HEADERS
         .iter()
         .map(|header| (SharedString::from(*header), true))
-        .collect());
+        .collect())
+    .child(div().pl_2().text_color(muted).child("Distribution"));
     let total = profile.rows;
-    let rows = profile.columns.iter().map(|column| {
+    let rows = profile.columns.iter().enumerate().map(|(index, column)| {
         let count = |value: u64| SharedString::from(group_digits(&value.to_string()));
         let nulls = if column.nulls == 0 || total == 0 {
             count(column.nulls)
@@ -692,6 +736,10 @@ fn profile_table(profile: &Profile, cx: &App) -> impl IntoElement {
             quartile(2),
             value(&column.max),
         ])
+        .child(distribution_bars(
+            distributions.get(index).and_then(Option::as_deref),
+            cx,
+        ))
     });
     div()
         .id("profile-table")
@@ -700,10 +748,55 @@ fn profile_table(profile: &Profile, cx: &App) -> impl IntoElement {
         .text_xs()
         .child(
             v_flex()
-                .min_w(px(PROFILE_WIDTHS.iter().sum::<f32>() + 16.))
+                .min_w(px(PROFILE_WIDTHS.iter().sum::<f32>()
+                    + DISTRIBUTION_WIDTH
+                    + 24.))
                 .child(header.font_weight(FontWeight::MEDIUM))
                 .children(rows),
         )
+}
+
+const DISTRIBUTION_WIDTH: f32 = 120.;
+const DISTRIBUTION_HEIGHT: f32 = 14.;
+
+/// Bars from the smallest number to the largest, as tall as their counts.
+fn distribution_bars(counts: Option<&[usize]>, cx: &App) -> impl IntoElement {
+    let most = counts
+        .and_then(|counts| counts.iter().copied().max())
+        .unwrap_or(0)
+        .max(1);
+    h_flex()
+        .flex_none()
+        .pl_2()
+        .w(px(DISTRIBUTION_WIDTH))
+        .h(px(DISTRIBUTION_HEIGHT))
+        .items_end()
+        .gap(px(1.))
+        .children(counts.into_iter().flatten().map(|count| {
+            #[expect(clippy::cast_precision_loss, reason = "a bar's height")]
+            let share = *count as f32 / most as f32;
+            div()
+                .flex_1()
+                .h(relative(share.max(if *count > 0 { 0.08 } else { 0. })))
+                .bg(cx.theme().primary.opacity(0.7))
+        }))
+}
+
+/// "≈ 1,000 rows", or "980 rows (≈ 1,000) · 2.1 ms" in an actual plan.
+fn rows_text(node: &PlanNode) -> String {
+    let count = |rows: f64| group_digits(&rounded(rows.round()));
+    let estimate = node.rows.map(count);
+    match (node.actual_rows, estimate) {
+        (Some(actual), estimate) => {
+            let estimate = estimate.map_or_else(String::new, |rows| format!(" (≈ {rows})"));
+            let time = node
+                .actual_ms
+                .map_or_else(String::new, |ms| format!(" · {} ms", rounded(ms)));
+            format!("{} rows{estimate}{time}", count(actual))
+        }
+        (None, Some(estimate)) => format!("≈ {estimate} rows"),
+        (None, None) => String::new(),
+    }
 }
 
 #[expect(clippy::cast_possible_truncation, reason = "a share between 0 and 1")]
@@ -720,15 +813,16 @@ fn rounded_share(share: f64) -> String {
 }
 
 /// One line per step, children indented under their parent, with a bar for
-/// the step's own share of the total cost.
+/// the step's own share of the total time in an actual plan, else of the cost.
 fn plan_rows(plan: &Plan, cx: &App) -> impl IntoElement {
     let muted = cx.theme().muted_foreground;
-    let total = plan.total_cost().filter(|total| *total > 0.);
+    let timed = plan.total_ms().filter(|total| *total > 0.);
+    let total = timed.or_else(|| plan.total_cost().filter(|total| *total > 0.));
     let has_rows = plan
         .roots
         .iter()
         .flat_map(PlanNode::flatten)
-        .any(|(_, node)| node.rows.is_some());
+        .any(|(_, node)| node.rows.is_some() || node.actual_rows.is_some());
     let steps: Vec<(usize, &PlanNode)> = plan.roots.iter().flat_map(PlanNode::flatten).collect();
     let note = (total.is_none()).then(|| {
         div()
@@ -744,8 +838,13 @@ fn plan_rows(plan: &Plan, cx: &App) -> impl IntoElement {
         .text_xs()
         .children(note)
         .children(steps.into_iter().map(|(depth, node)| {
+            let own = if timed.is_some() {
+                node.own_ms()
+            } else {
+                node.own_cost()
+            };
             let share = total
-                .zip(node.own_cost())
+                .zip(own)
                 .map(|(total, own)| (own / total).clamp(0., 1.));
             #[expect(clippy::cast_precision_loss, reason = "a depth is small")]
             let indent = px(depth as f32 * 16.);
@@ -781,13 +880,11 @@ fn plan_rows(plan: &Plan, cx: &App) -> impl IntoElement {
                 .children(has_rows.then(|| {
                     div()
                         .flex_none()
-                        .w(px(110.))
+                        .w(px(200.))
                         .flex()
                         .justify_end()
                         .text_color(muted)
-                        .child(node.rows.map_or_else(String::new, |rows| {
-                            format!("≈ {} rows", group_digits(&rounded(rows.round())))
-                        }))
+                        .child(rows_text(node))
                 }))
                 .children(share.map(|share| {
                     h_flex()

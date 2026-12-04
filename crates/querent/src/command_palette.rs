@@ -13,8 +13,8 @@ use gpui_kit::{
 };
 
 use crate::query_tab::{
-    CancelQuery, ExplainQuery, ExportCsv, ExportJson, FormatSql, ProfileOnServer, RefreshSchema,
-    RunAll, RunQuery, SaveFile, SaveFileAs, SignOut, ToggleVimMode,
+    CancelQuery, ExplainActual, ExplainQuery, ExportCsv, ExportJson, FormatSql, ProfileOnServer,
+    RefreshSchema, RunAll, RunQuery, SaveFile, SaveFileAs, SignOut, ToggleVimMode,
 };
 use crate::release_notes::ShowReleaseNotes;
 use crate::settings::{self, InterfaceSize};
@@ -82,6 +82,12 @@ fn query_commands() -> Vec<PaletteCommand> {
             "Explain statement (estimated plan)",
             &["plan", "showplan", "cost", "performance"],
             ExplainQuery,
+        ),
+        command(
+            "Query",
+            "Explain statement with an actual run",
+            &["plan", "analyze", "statistics", "performance", "timing"],
+            ExplainActual,
         ),
         command(
             "Query",
