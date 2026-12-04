@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use gpui_kit::SharedString;
 use sql_db::{ResultSet, Value};
 
-use crate::cell_stats::{group_digits, number};
+use crate::cell_stats::{group_digits, number, rounded};
 use crate::column_menu::CellKey;
 use crate::results_table::single_line;
 
@@ -16,6 +16,10 @@ const MAX_CATEGORIES: usize = 100;
 const MAX_POINTS: usize = 1_500;
 const MAX_SCATTER_POINTS: usize = 4_000;
 const MAX_SLICES: usize = 8;
+/// A heatmap's rows are told apart by their labels, not their colors.
+const MAX_HEATMAP_ROWS: usize = 40;
+const MIN_BINS: usize = 5;
+const MAX_BINS: usize = 50;
 /// Values looked at to tell what a column holds.
 const ROLE_SAMPLE: usize = 200;
 
@@ -28,16 +32,25 @@ pub enum ChartKind {
     Area,
     Scatter,
     Pie,
+    /// Each band's series piled on one another.
+    StackedBar,
+    /// Rows counted in ranges of X.
+    Histogram,
+    /// X across, Split down, the measure as shade.
+    Heatmap,
 }
 
 impl ChartKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::Auto,
         Self::Bar,
+        Self::StackedBar,
         Self::Line,
         Self::Area,
         Self::Scatter,
         Self::Pie,
+        Self::Histogram,
+        Self::Heatmap,
     ];
 
     pub fn label(self) -> &'static str {
@@ -48,6 +61,9 @@ impl ChartKind {
             Self::Area => "Area",
             Self::Scatter => "Scatter",
             Self::Pie => "Pie",
+            Self::StackedBar => "Stacked bar",
+            Self::Histogram => "Histogram",
+            Self::Heatmap => "Heatmap",
         }
     }
 }
@@ -303,10 +319,19 @@ pub fn build(
         },
         kind,
     };
-    let mut data = if kind == ChartKind::Scatter {
-        request.scatter()?
-    } else {
-        request.grouped()?
+    let mut data = match kind {
+        ChartKind::Scatter => request.scatter()?,
+        ChartKind::Histogram => request.histogram()?,
+        ChartKind::Heatmap if request.split.is_none() && request.measures.len() < 2 => {
+            return Err("A heatmap needs a Split column for its rows.");
+        }
+        ChartKind::Auto
+        | ChartKind::Bar
+        | ChartKind::StackedBar
+        | ChartKind::Line
+        | ChartKind::Area
+        | ChartKind::Pie
+        | ChartKind::Heatmap => request.grouped()?,
     };
     if result.truncated {
         data.notices
@@ -535,12 +560,25 @@ impl Request<'_> {
             to_slices(&mut data)?;
             return Ok(data);
         }
-        keep_largest_series(&mut data);
-        self.limit_points(&mut data);
-        if self.kind != ChartKind::Bar {
-            self.place_points(&mut data);
-        }
+        self.finish(&mut data);
         Ok(data)
+    }
+
+    /// Caps the series and points, and places lines and areas along x.
+    fn finish(&self, data: &mut ChartData) {
+        let rows = if self.kind == ChartKind::Heatmap {
+            MAX_HEATMAP_ROWS
+        } else {
+            MAX_SERIES
+        };
+        keep_largest_series(data, rows);
+        self.limit_points(data);
+        if matches!(self.kind, ChartKind::Line | ChartKind::Area) {
+            self.place_points(data);
+        }
+        if self.kind == ChartKind::Heatmap {
+            data.notices.extend(shade_notice(data));
+        }
     }
 
     fn skipped_notice(&self, skipped: usize) -> Option<String> {
@@ -556,7 +594,7 @@ impl Request<'_> {
     fn limit_points(&self, data: &mut ChartData) {
         let total = data.points.len();
         let shown_total = group_digits(&total.to_string());
-        if self.is_ordered() && self.kind != ChartKind::Bar {
+        if self.is_ordered() && matches!(self.kind, ChartKind::Line | ChartKind::Area) {
             if total > MAX_POINTS {
                 let size = total.div_ceil(MAX_POINTS);
                 data.points = data.points.chunks(size).filter_map(averaged).collect();
@@ -700,7 +738,109 @@ impl Request<'_> {
                 group_digits(&total.to_string())
             ));
         }
-        keep_largest_series(&mut data);
+        keep_largest_series(&mut data, MAX_SERIES);
+        Ok(data)
+    }
+
+    /// Rows counted in equal ranges of a number column, one series per Split value.
+    fn histogram(&self) -> Result<ChartData, &'static str> {
+        if self.x_role != ColumnRole::Number {
+            return Err("A histogram needs a number column as X.");
+        }
+        let mut series = Names::default();
+        let mut values: Vec<(f64, usize)> = Vec::with_capacity(self.rows.len());
+        for row in &self.rows {
+            let Some(value) = row
+                .get(self.x)
+                .and_then(number)
+                .filter(|value| value.is_finite())
+            else {
+                continue;
+            };
+            let place = self
+                .split
+                .and_then(|split| row.get(split))
+                .map_or(0, |split| series.place(split));
+            values.push((value, place));
+        }
+        let skipped = self.rows.len() - values.len();
+        // Only the largest Split values become series, before anything is counted per range.
+        let mut totals = vec![0_usize; series.labels.len().max(1)];
+        for (_, place) in &values {
+            if let Some(total) = totals.get_mut(*place) {
+                *total += 1;
+            }
+        }
+        let mut kept: Vec<usize> = (0..totals.len()).collect();
+        kept.sort_by_key(|place| std::cmp::Reverse(totals.get(*place).copied().unwrap_or(0)));
+        kept.truncate(MAX_SERIES);
+        kept.sort_unstable();
+        let new_place: HashMap<usize, usize> = kept
+            .iter()
+            .enumerate()
+            .map(|(new, old)| (*old, new))
+            .collect();
+        let dropped_series = totals.len() - kept.len();
+        let (low, high) = values
+            .iter()
+            .fold(None, |range: Option<(f64, f64)>, (value, _)| {
+                Some(match range {
+                    Some((low, high)) => (low.min(*value), high.max(*value)),
+                    None => (*value, *value),
+                })
+            })
+            .ok_or("The X column has no numbers to count.")?;
+        let bins = Bins::new(low, high, values.len());
+        let labels: Vec<SharedString> = if self.split.is_some() {
+            kept.iter()
+                .filter_map(|place| series.labels.get(*place).cloned())
+                .collect()
+        } else {
+            vec![SharedString::from("Rows")]
+        };
+        let mut counts: HashMap<(usize, usize), usize> = HashMap::new();
+        for (value, place) in values {
+            if let Some(place) = new_place.get(&place) {
+                *counts.entry((bins.index(value), *place)).or_default() += 1;
+            }
+        }
+        let points = (0..bins.count)
+            .map(|index| ChartPoint {
+                label: bins.label(index).into(),
+                position: as_f64(index),
+                values: (0..labels.len())
+                    .map(|place| counts.get(&(index, place)).map(|count| as_f64(*count)))
+                    .collect(),
+            })
+            .collect();
+        let split = self
+            .split
+            .map_or_default(|split| format!(" and {}", self.name(split)));
+        let mut data = ChartData {
+            kind: ChartKind::Histogram,
+            title: format!("Rows by {}{split}", self.name(self.x)),
+            notices: vec![format!(
+                "{} ranges of {}",
+                bins.count,
+                group_digits(&rounded(bins.width))
+            )],
+            x_axis: XAxis::Bands,
+            series: labels,
+            points,
+            slices: Vec::new(),
+        };
+        if skipped > 0 {
+            data.notices.push(format!(
+                "{} rows without a number left out",
+                group_digits(&skipped.to_string())
+            ));
+        }
+        if dropped_series > 0 {
+            data.notices.push(format!(
+                "The largest {MAX_SERIES} of {} series",
+                totals.len()
+            ));
+        }
         Ok(data)
     }
 
@@ -735,9 +875,9 @@ fn magnitude(values: &[Option<f64>]) -> f64 {
     values.iter().flatten().map(|value| value.abs()).sum()
 }
 
-fn keep_largest_series(data: &mut ChartData) {
+fn keep_largest_series(data: &mut ChartData, most: usize) {
     let total = data.series.len();
-    if total <= MAX_SERIES {
+    if total <= most {
         return;
     }
     let size = |series: usize| -> f64 {
@@ -749,7 +889,7 @@ fn keep_largest_series(data: &mut ChartData) {
     };
     let mut largest: Vec<usize> = (0..total).collect();
     largest.sort_by(|left, right| size(*right).total_cmp(&size(*left)));
-    largest.truncate(MAX_SERIES);
+    largest.truncate(most);
     largest.sort_unstable();
     let kept = |values: &[Option<f64>]| -> Vec<Option<f64>> {
         largest
@@ -767,7 +907,97 @@ fn keep_largest_series(data: &mut ChartData) {
     data.points
         .retain(|point| point.values.iter().any(Option::is_some));
     data.notices
-        .push(format!("The largest {MAX_SERIES} of {total} series"));
+        .push(format!("The largest {most} of {total} series"));
+}
+
+/// What the lightest and the darkest cells of a heatmap stand for.
+fn shade_notice(data: &ChartData) -> Option<String> {
+    let (low, high) = value_range(data)?;
+    Some(format!(
+        "Shade from {} to {}",
+        group_digits(&rounded(low)),
+        group_digits(&rounded(high))
+    ))
+}
+
+/// The smallest and the largest value of any series.
+pub fn value_range(data: &ChartData) -> Option<(f64, f64)> {
+    data.points
+        .iter()
+        .flat_map(|point| point.values.iter().flatten().copied())
+        .fold(None, |range, value| {
+            Some(match range {
+                Some((low, high)) => (f64::min(low, value), f64::max(high, value)),
+                None => (value, value),
+            })
+        })
+}
+
+/// Equal ranges with round edges over `low..=high`, about √n of them.
+struct Bins {
+    start: f64,
+    width: f64,
+    count: usize,
+}
+
+impl Bins {
+    fn new(low: f64, high: f64, values: usize) -> Self {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the square root of a row count"
+        )]
+        let wanted = (as_f64(values).sqrt().ceil() as usize).clamp(MIN_BINS, MAX_BINS);
+        if high <= low {
+            return Self {
+                start: low,
+                width: 1.,
+                count: 1,
+            };
+        }
+        let width = round_step((high - low) / as_f64(wanted));
+        let start = (low / width).floor() * width;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a few dozen bins"
+        )]
+        let count = (((high - start) / width).floor() as usize + 1).max(1);
+        Self {
+            start,
+            width,
+            count,
+        }
+    }
+
+    fn index(&self, value: f64) -> usize {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to the bins"
+        )]
+        let index = ((value - self.start) / self.width).floor().max(0.) as usize;
+        index.min(self.count - 1)
+    }
+
+    fn label(&self, index: usize) -> String {
+        let from = self.start + as_f64(index) * self.width;
+        format!(
+            "{} – {}",
+            group_digits(&rounded(from)),
+            group_digits(&rounded(from + self.width))
+        )
+    }
+}
+
+/// 1, 2 or 5 times a power of ten, at least `rough`.
+fn round_step(rough: f64) -> f64 {
+    let power = 10_f64.powf(rough.log10().floor());
+    [1., 2., 5., 10.]
+        .into_iter()
+        .map(|multiple| multiple * power)
+        .find(|step| *step >= rough)
+        .unwrap_or(10. * power)
 }
 
 /// Keeps the largest points, in the order they were in.
@@ -999,6 +1229,58 @@ mod tests {
         // Only the rows the grid shows.
         let data = build(&orders(), Some(&[0]), spec(Aggregate::Max)).unwrap();
         assert_eq!(shown(&data), [("2026-09-02".to_owned(), vec![Some(10.5)])]);
+    }
+
+    #[test]
+    fn a_stacked_bar_and_a_heatmap_keep_their_split() {
+        let spec = |kind, split| ChartSpec {
+            kind,
+            encoding: Some(Encoding {
+                x: 1,
+                measure: Measure::Column {
+                    column: 3,
+                    aggregate: Aggregate::Sum,
+                },
+                split,
+            }),
+        };
+        let stacked = build(&orders(), None, spec(ChartKind::StackedBar, Some(2))).unwrap();
+        assert_eq!(stacked.kind, ChartKind::StackedBar);
+        assert_eq!(stacked.x_axis, XAxis::Bands);
+        assert_eq!(stacked.points[1].values, [Some(12.5), None]);
+        let heatmap = build(&orders(), None, spec(ChartKind::Heatmap, Some(2))).unwrap();
+        assert_eq!(heatmap.series, ["web", "app"]);
+        assert!(
+            heatmap
+                .notices
+                .iter()
+                .any(|notice| notice == "Shade from 4 to 12.5")
+        );
+        assert!(build(&orders(), None, spec(ChartKind::Heatmap, None)).is_err());
+    }
+
+    #[test]
+    fn a_histogram_counts_rows_in_round_ranges() {
+        let rows = (0..100).map(|index| vec![Value::Int(index)]).collect();
+        let numbers = result(&["n"], rows);
+        let spec = ChartSpec {
+            kind: ChartKind::Histogram,
+            encoding: Some(Encoding {
+                x: 0,
+                measure: Measure::Rows,
+                split: None,
+            }),
+        };
+        let data = build(&numbers, None, spec).unwrap();
+        // Ranges of 9.9 round up to 10 wide.
+        assert_eq!(data.points.len(), 10);
+        assert_eq!(data.points[0].label, "0 – 10");
+        assert!(data.points.iter().all(|point| point.values == [Some(10.)]));
+        let words = result(&["w"], vec![vec![text("a")]]);
+        assert!(build(&words, None, spec).is_err());
+        let same = result(&["n"], vec![vec![Value::Int(5)], vec![Value::Int(5)]]);
+        let data = build(&same, None, spec).unwrap();
+        assert_eq!(shown(&data), [("5 – 6".to_owned(), vec![Some(2.)])]);
     }
 
     #[test]

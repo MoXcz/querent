@@ -1,7 +1,7 @@
 // Copyright 2026 JetSquirrel
 // Adapted from DuckLocal/src/spec/plot.rs, src/ui/palette.rs and src/ui/chart.rs (Apache-2.0)
 
-//! Draws a chart's series: bars side by side, lines, areas or dots on shared axes.
+//! Draws a chart's series: bars side by side or stacked, lines, areas, dots or a heatmap's cells on shared axes.
 
 #![expect(
     clippy::cast_precision_loss,
@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 
 use crate::cell_stats::{group_digits, rounded};
-use crate::chart_data::{ChartData, ChartKind, ChartPoint, XAxis};
+use crate::chart_data::{ChartData, ChartKind, ChartPoint, XAxis, value_range};
 
 /// Eight hues kept apart under the common color-vision deficiencies, in an order that keeps
 /// neighbors furthest apart.
@@ -66,6 +66,9 @@ const TICK_COUNT: usize = 5;
 const MIN_LABELED_BAR: f32 = 36.;
 /// How near the pointer must be to a scatter's dot.
 const HOVER_DISTANCE: f32 = 24.;
+/// Characters of a heatmap row's name before it is cut.
+const MAX_ROW_LABEL: usize = 24;
+const CELL_GAP: f32 = 1.;
 
 pub struct SeriesPlot {
     id: ElementId,
@@ -114,25 +117,50 @@ struct Frame {
     /// For points placed at numbers or times; `None` for bands.
     x: Option<Scale>,
     bands: usize,
+    /// A heatmap's rows, one per series, top to bottom; zero otherwise.
+    rows: usize,
+}
+
+fn is_stacked(kind: ChartKind) -> bool {
+    matches!(kind, ChartKind::StackedBar | ChartKind::Histogram)
 }
 
 impl Frame {
     fn new(data: &ChartData, bounds: Bounds<Pixels>) -> Self {
-        let (low, high) = extent(
-            data.points
-                .iter()
-                .flat_map(|point| point.values.iter().flatten().copied()),
-        );
+        let (low, high) = if is_stacked(data.kind) {
+            // A stack reaches the sum of its values above zero, and of those below.
+            extent(data.points.iter().flat_map(|point| {
+                let values = point.values.iter().flatten();
+                let above: f64 = values.clone().filter(|value| **value > 0.).sum();
+                let below: f64 = values.filter(|value| **value < 0.).sum();
+                [above, below]
+            }))
+        } else {
+            extent(
+                data.points
+                    .iter()
+                    .flat_map(|point| point.values.iter().flatten().copied()),
+            )
+        };
         // Dots show where they are; bars, lines and areas are measured from zero.
         let y_ticks = if data.kind == ChartKind::Scatter {
             nice_ticks(low, high, TICK_COUNT)
         } else {
             nice_ticks(low.min(0.), high.max(0.), TICK_COUNT)
         };
-        let y_labels = format_ticks(&y_ticks);
+        let heatmap = data.kind == ChartKind::Heatmap;
+        let y_labels = if heatmap {
+            data.series.iter().map(ToString::to_string).collect()
+        } else {
+            format_ticks(&y_ticks)
+        };
         let width = f32::from(bounds.size.width);
-        let widest = y_labels.iter().map(String::len).max().unwrap_or(0) as f32;
-        let left = (widest * LABEL_CHARACTER + LABEL_GAP).min(width);
+        let widest = y_labels
+            .iter()
+            .map(|label| label.chars().count().min(MAX_ROW_LABEL))
+            .max()
+            .unwrap_or(0) as f32;
+        let left = (widest * LABEL_CHARACTER + LABEL_GAP).min(width / 2.);
         let bottom = (f32::from(bounds.size.height) - AXIS_HEIGHT).max(TOP_GAP);
         let (from, to) = extent(y_ticks.iter().copied());
         let y = Scale {
@@ -160,6 +188,9 @@ impl Frame {
                 .unwrap_or(0),
             ChartKind::Auto
             | ChartKind::Bar
+            | ChartKind::StackedBar
+            | ChartKind::Histogram
+            | ChartKind::Heatmap
             | ChartKind::Line
             | ChartKind::Area
             | ChartKind::Pie => data.points.len(),
@@ -173,6 +204,7 @@ impl Frame {
             y_labels,
             x,
             bands,
+            rows: if heatmap { data.series.len() } else { 0 },
         }
     }
 
@@ -195,6 +227,15 @@ impl Frame {
         let group = width * count as f32 + gaps;
         let left = self.x_of(point) - group / 2. + series as f32 * (width + BAR_GAP);
         (left, width)
+    }
+
+    fn row_height(&self) -> f32 {
+        (self.bottom - TOP_GAP) / self.rows.max(1) as f32
+    }
+
+    /// The top of a heatmap's row.
+    fn row_top(&self, row: usize) -> f32 {
+        TOP_GAP + row as f32 * self.row_height()
     }
 
     fn zero(&self) -> f32 {
@@ -365,7 +406,32 @@ impl SeriesPlot {
     fn paint_axes(&self, frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let muted = cx.theme().muted_foreground;
         let mut labels = Vec::new();
-        for (tick, label) in frame.y_ticks.iter().zip(&frame.y_labels) {
+        if frame.rows > 0 {
+            for (row, label) in frame.y_labels.iter().enumerate() {
+                let shown: String = if label.chars().count() > MAX_ROW_LABEL {
+                    let cut: String = label.chars().take(MAX_ROW_LABEL - 1).collect();
+                    format!("{cut}…")
+                } else {
+                    label.clone()
+                };
+                let y = frame.row_top(row) + frame.row_height() / 2.;
+                labels.push(
+                    Text::new(
+                        shown,
+                        point(px(frame.left - LABEL_GAP / 2.), px(y - LABEL_SIZE / 2.)),
+                        muted,
+                    )
+                    .font_size(px(LABEL_SIZE))
+                    .align(TextAlign::Right),
+                );
+            }
+        }
+        let ticks = if frame.rows > 0 {
+            0
+        } else {
+            frame.y_ticks.len()
+        };
+        for (tick, label) in frame.y_ticks.iter().zip(&frame.y_labels).take(ticks) {
             let y = frame.y.at(*tick);
             let color = if *tick == 0. {
                 cx.theme().muted_foreground.opacity(0.6)
@@ -447,6 +513,74 @@ impl SeriesPlot {
             }
         }
         PlotLabel::new(labels).paint(&bounds, window, cx);
+    }
+
+    /// One bar per band with its series piled up; a histogram's bars touch.
+    fn paint_stacked(
+        &self,
+        frame: &Frame,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let touching = self.data.kind == ChartKind::Histogram;
+        for data_point in &self.data.points {
+            let (left, width) = if touching {
+                let width = (frame.band_width() - CELL_GAP).max(1.);
+                (frame.x_of(data_point) - width / 2., width)
+            } else {
+                frame.bar(data_point, 0, 1)
+            };
+            let (mut above, mut below) = (0_f64, 0_f64);
+            for (series, value) in data_point.values.iter().enumerate() {
+                let Some(value) = value else { continue };
+                let (from, to) = if *value >= 0. {
+                    above += value;
+                    (above - value, above)
+                } else {
+                    below += value;
+                    (below - value, below)
+                };
+                let (start, end) = (frame.y.at(from), frame.y.at(to));
+                let bar = Bounds::new(
+                    bounds.origin + point(px(left), px(start.min(end))),
+                    size(px(width), px((end - start).abs())),
+                );
+                window.paint_quad(fill(bar, series_color(series, cx)));
+            }
+        }
+    }
+
+    /// A cell per X and row, shaded from the smallest value to the largest.
+    fn paint_heatmap(
+        &self,
+        frame: &Frame,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some((low, high)) = value_range(&self.data) else {
+            return;
+        };
+        let color = series_color(0, cx);
+        let width = (frame.band_width() - CELL_GAP).max(1.);
+        let height = (frame.row_height() - CELL_GAP).max(1.);
+        for data_point in &self.data.points {
+            let left = frame.x_of(data_point) - width / 2.;
+            for (row, value) in data_point.values.iter().enumerate() {
+                let Some(value) = value else { continue };
+                let share = if high > low {
+                    ((value - low) / (high - low)) as f32
+                } else {
+                    1.
+                };
+                let cell = Bounds::new(
+                    bounds.origin + point(px(left), px(frame.row_top(row))),
+                    size(px(width), px(height)),
+                );
+                window.paint_quad(fill(cell, color.opacity(0.12 + 0.88 * share)));
+            }
+        }
     }
 
     /// The runs of points a series draws as one stroke; a gap in its values ends one.
@@ -547,6 +681,23 @@ impl SeriesPlot {
                 .collect()
         };
         let points = self.data.points.iter().enumerate();
+        if self.data.kind == ChartKind::Heatmap {
+            let row = ((y - TOP_GAP) / frame.row_height()).floor();
+            let band = ((x - frame.left) / frame.band_width()).floor();
+            if row < 0. || band < 0. {
+                return None;
+            }
+            let (row, band) = (row as usize, band as usize);
+            let value = self
+                .data
+                .points
+                .get(band)?
+                .values
+                .get(row)
+                .copied()
+                .flatten();
+            return value.map(|_| (band, vec![row]));
+        }
         if self.data.kind != ChartKind::Scatter {
             let (index, nearest) = points.min_by(|left, right| {
                 let distance = |candidate: &ChartPoint| (frame.x_of(candidate) - x).abs();
@@ -602,6 +753,10 @@ impl Plot for SeriesPlot {
         self.paint_axes(&frame, bounds, window, cx);
         match self.data.kind {
             ChartKind::Bar => self.paint_bars(&frame, bounds, window, cx),
+            ChartKind::StackedBar | ChartKind::Histogram => {
+                self.paint_stacked(&frame, bounds, window, cx);
+            }
+            ChartKind::Heatmap => self.paint_heatmap(&frame, bounds, window, cx),
             ChartKind::Line | ChartKind::Area => self.paint_lines(&frame, bounds, window, cx),
             ChartKind::Scatter => self.paint_dots(&frame, bounds, window, cx),
             ChartKind::Auto | ChartKind::Pie => {}
@@ -626,7 +781,12 @@ impl Plot for SeriesPlot {
             .into_iter()
             .filter_map(|series| {
                 let value = data_point.values.get(series).copied().flatten()?;
-                Some(point(px(x), px(frame.y.at(value))))
+                let y = if frame.rows > 0 {
+                    frame.row_top(series) + frame.row_height() / 2.
+                } else {
+                    frame.y.at(value)
+                };
+                Some(point(px(x), px(y)))
             })
             .collect();
         Some(TooltipState::new(index, point(px(x), position.y), dots))
@@ -648,20 +808,30 @@ impl Plot for SeriesPlot {
             .iter()
             .enumerate()
             .filter_map(|(series, value)| value.map(|value| (series, value)))
-            .filter(|(_, value)| {
-                self.data.kind != ChartKind::Scatter
-                    || state
-                        .dots
-                        .iter()
-                        .any(|dot| (f32::from(dot.y) - frame.y.at(*value)).abs() < 0.5)
+            .filter(|(series, value)| match self.data.kind {
+                ChartKind::Scatter => state
+                    .dots
+                    .iter()
+                    .any(|dot| (f32::from(dot.y) - frame.y.at(*value)).abs() < 0.5),
+                ChartKind::Heatmap => state.dots.iter().any(|dot| {
+                    let center = frame.row_top(*series) + frame.row_height() / 2.;
+                    (f32::from(dot.y) - center).abs() < 0.5
+                }),
+                ChartKind::Auto
+                | ChartKind::Bar
+                | ChartKind::StackedBar
+                | ChartKind::Histogram
+                | ChartKind::Line
+                | ChartKind::Area
+                | ChartKind::Pie => true,
             })
             .collect();
         let mut tooltip = Tooltip::new(cursor, bounds.size)
             .gap(px(8.))
             .title(data_point.label.clone());
         tooltip = match self.data.kind {
-            ChartKind::Scatter => tooltip,
-            ChartKind::Bar => tooltip.cross_line(
+            ChartKind::Scatter | ChartKind::Heatmap => tooltip,
+            ChartKind::Bar | ChartKind::StackedBar | ChartKind::Histogram => tooltip.cross_line(
                 CrossLine::new(state.cross_line)
                     .span(TOP_GAP, frame.bottom - TOP_GAP)
                     .band(px(frame.band_width())),
@@ -669,7 +839,11 @@ impl Plot for SeriesPlot {
             ChartKind::Auto | ChartKind::Line | ChartKind::Area | ChartKind::Pie => tooltip
                 .cross_line(CrossLine::new(state.cross_line).span(TOP_GAP, frame.bottom - TOP_GAP)),
         };
-        if self.data.kind != ChartKind::Bar {
+        let marks_dots = matches!(
+            self.data.kind,
+            ChartKind::Line | ChartKind::Area | ChartKind::Scatter
+        );
+        if marks_dots {
             let background = cx.theme().background;
             let dots: Vec<Dot> = state
                 .dots
@@ -685,9 +859,23 @@ impl Plot for SeriesPlot {
                 .collect();
             tooltip = tooltip.dots(dots);
         }
+        let stacked_total = (self.data.kind == ChartKind::StackedBar && shown.len() > 1)
+            .then(|| shown.iter().map(|(_, value)| value).sum::<f64>());
         for (series, value) in shown {
             let name = self.data.series.get(series).cloned().unwrap_or_default();
-            tooltip = tooltip.row(series_color(series, cx), name, full_value(value));
+            let color = if self.data.kind == ChartKind::Heatmap {
+                series_color(0, cx).opacity(0.6)
+            } else {
+                series_color(series, cx)
+            };
+            tooltip = tooltip.row(color, name, full_value(value));
+        }
+        if let Some(total) = stacked_total {
+            tooltip = tooltip.row(
+                cx.theme().muted_foreground,
+                SharedString::from("Total"),
+                full_value(total),
+            );
         }
         Some(tooltip.into_any_element())
     }

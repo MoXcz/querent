@@ -407,8 +407,8 @@ fn render_data(data: &Arc<ChartData>, cx: &App) -> AnyElement {
     let (plot, legend) = if data.kind == ChartKind::Pie {
         (render_pie(data, cx), pie_legend(&data.slices, cx))
     } else {
-        // One series is named by the title.
-        let legend = if data.series.len() > 1 {
+        // One series is named by the title, and a heatmap names its rows on the axis.
+        let legend = if data.series.len() > 1 && data.kind != ChartKind::Heatmap {
             data.series
                 .iter()
                 .enumerate()
