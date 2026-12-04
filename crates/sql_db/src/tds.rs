@@ -312,6 +312,19 @@ impl TdsConnection {
         Ok(output)
     }
 
+    /// One batch read to its end, keeping `1` row per result set: for a
+    /// statement run only for what the server reports about it.
+    pub(crate) async fn execute_draining(
+        &mut self,
+        sql: &str,
+        cancel: &CancelHandle,
+    ) -> Result<QueryOutput, QueryError> {
+        let mut output = QueryOutput::default();
+        self.run_batch(sql, cancel, 1, StopAtLimit::Never, &mut output)
+            .await?;
+        Ok(output)
+    }
+
     async fn run_batches(
         &mut self,
         sql: &str,

@@ -26,8 +26,8 @@ pub use connection_settings::{AuthMethod, ConnectionSettings, DriverKind};
 pub use connection_string::{ConnectionStringError, parse_connection_string};
 pub use csv_export::{Headers, cells_as_tsv, json_value, rows_as_tsv, write_csv, write_json};
 pub use plan::{
-    Plan, PlanError, PlanNode, parse_postgres_json, parse_showplan_xml, parse_snowflake_json,
-    parse_sqlite_rows,
+    Plan, PlanError, PlanMode, PlanNode, parse_postgres_json, parse_showplan_xml,
+    parse_snowflake_json, parse_sqlite_rows,
 };
 pub use postgres::{PgConfig, PgConnection};
 pub use profile::{

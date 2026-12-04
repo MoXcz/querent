@@ -16,7 +16,22 @@ pub struct PlanNode {
     pub cost: Option<f64>,
     /// Estimated rows it returns.
     pub rows: Option<f64>,
+    /// Rows it returned, in an actual plan.
+    pub actual_rows: Option<f64>,
+    /// Milliseconds it took, in an actual plan: with everything under it,
+    /// unless `time_is_own`.
+    pub actual_ms: Option<f64>,
+    /// SQL Server's batch mode times each step alone.
+    pub time_is_own: bool,
     pub children: Vec<PlanNode>,
+}
+
+/// An estimated plan runs nothing; an actual plan runs the statement and times it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PlanMode {
+    #[default]
+    Estimated,
+    Actual,
 }
 
 impl PlanNode {
@@ -25,6 +40,20 @@ impl PlanNode {
     pub fn own_cost(&self) -> Option<f64> {
         let below: f64 = self.children.iter().filter_map(|child| child.cost).sum();
         self.cost.map(|cost| (cost - below).max(0.0))
+    }
+
+    /// This step's time without its children's, in an actual plan.
+    #[must_use]
+    pub fn own_ms(&self) -> Option<f64> {
+        if self.time_is_own {
+            return self.actual_ms;
+        }
+        let below: f64 = self
+            .children
+            .iter()
+            .filter_map(|child| child.actual_ms)
+            .sum();
+        self.actual_ms.map(|time| (time - below).max(0.0))
     }
 
     /// Each step with its depth, parents first.
@@ -46,9 +75,19 @@ pub struct Plan {
     pub roots: Vec<PlanNode>,
     /// The plan as the server sent it: XML, JSON or SQLite's rows as text.
     pub raw: String,
+    pub mode: PlanMode,
 }
 
 impl Plan {
+    /// The slowest root's time, in an actual plan.
+    #[must_use]
+    pub fn total_ms(&self) -> Option<f64> {
+        self.roots
+            .iter()
+            .filter_map(|root| root.actual_ms)
+            .reduce(f64::max)
+    }
+
     /// The most expensive root's cost, which the cost bars are relative to.
     #[must_use]
     pub fn total_cost(&self) -> Option<f64> {
@@ -103,6 +142,7 @@ pub fn parse_showplan_xml(xml: &str) -> Result<Plan, PlanError> {
     Ok(Plan {
         roots,
         raw: xml.to_owned(),
+        mode: PlanMode::Estimated,
     })
 }
 
@@ -151,12 +191,32 @@ fn showplan_node(relop: roxmltree::Node<'_, '_>) -> PlanNode {
         .and_then(|scalar| scalar.attribute("ScalarString"))
         .map(str::to_owned);
     let children = child_relops(relop).map(showplan_node).collect();
+    // One counter per thread: rows add up, and the slowest thread is the step's time.
+    let counters: Vec<roxmltree::Node<'_, '_>> = relop
+        .children()
+        .filter(|node| node.has_tag_name_local("RunTimeInformation"))
+        .flat_map(|information| information.children())
+        .filter(|node| node.has_tag_name_local("RunTimeCountersPerThread"))
+        .collect();
+    let actual_rows = counters
+        .iter()
+        .filter_map(|counter| number_attribute(*counter, "ActualRows"))
+        .reduce(|total, rows| total + rows);
+    let actual_ms = counters
+        .iter()
+        .filter_map(|counter| number_attribute(*counter, "ActualElapsedms"))
+        .reduce(f64::max);
     PlanNode {
         operator,
         object,
         detail,
         cost: number_attribute(relop, "EstimatedTotalSubtreeCost"),
         rows: number_attribute(relop, "EstimateRows"),
+        actual_rows,
+        actual_ms,
+        time_is_own: counters
+            .iter()
+            .any(|counter| counter.attribute("ActualExecutionMode") == Some("Batch")),
         children,
     }
 }
@@ -209,6 +269,7 @@ pub fn parse_postgres_json(json: &str) -> Result<Plan, PlanError> {
     Ok(Plan {
         roots,
         raw: json.to_owned(),
+        mode: PlanMode::Estimated,
     })
 }
 
@@ -257,12 +318,18 @@ fn postgres_node(node: &serde_json::Value) -> PlanNode {
         .get("Plans")
         .and_then(serde_json::Value::as_array)
         .map_or_default(|plans| plans.iter().map(postgres_node).collect());
+    // Actual figures are per loop.
+    let number = |key: &str| node.get(key).and_then(serde_json::Value::as_f64);
+    let loops = number("Actual Loops").unwrap_or(1.);
     PlanNode {
         operator,
         object,
         detail,
-        cost: node.get("Total Cost").and_then(serde_json::Value::as_f64),
-        rows: node.get("Plan Rows").and_then(serde_json::Value::as_f64),
+        cost: number("Total Cost"),
+        rows: number("Plan Rows"),
+        actual_rows: number("Actual Rows").map(|rows| rows * loops),
+        actual_ms: number("Actual Total Time").map(|time| time * loops),
+        time_is_own: false,
         children,
     }
 }
@@ -287,6 +354,7 @@ pub fn parse_sqlite_rows(result: &ResultSet) -> Result<Plan, PlanError> {
     Ok(Plan {
         roots: sqlite_children(&steps, 0),
         raw,
+        mode: PlanMode::Estimated,
     })
 }
 
@@ -320,6 +388,7 @@ pub fn parse_snowflake_json(json: &str) -> Result<Plan, PlanError> {
     Ok(Plan {
         roots,
         raw: json.to_owned(),
+        mode: PlanMode::Estimated,
     })
 }
 
@@ -381,6 +450,9 @@ fn snowflake_children(operations: &[serde_json::Value], parent: Option<i64>) -> 
         .collect()
 }
 
+/// The column SQL Server names its plan result set by.
+const SHOWPLAN_COLUMN: &str = "Microsoft SQL Server 2005 XML Showplan";
+
 /// The first value of the first result set with rows, as text.
 fn first_text(output: &crate::QueryOutput) -> Option<String> {
     output
@@ -403,6 +475,22 @@ impl Connection {
         sql: &str,
         cancel: &CancelHandle,
     ) -> Result<Plan, QueryError> {
+        self.plan(dialect, sql, PlanMode::Estimated, cancel).await
+    }
+
+    /// The plan of `sql`. [`PlanMode::Actual`] runs it, so it takes only one
+    /// statement that reads and calls only known functions, and only on SQL
+    /// Server, Fabric and PostgreSQL.
+    pub async fn plan(
+        &mut self,
+        dialect: Dialect,
+        sql: &str,
+        mode: PlanMode,
+        cancel: &CancelHandle,
+    ) -> Result<Plan, QueryError> {
+        if mode == PlanMode::Actual {
+            return self.actual_plan(dialect, sql, cancel).await;
+        }
         let one_statement = || {
             if sql_text::split(sql, sql_text::Delimiters::Semicolon).len() == 1 {
                 Ok(())
@@ -442,6 +530,92 @@ impl Connection {
                 Ok(parse_snowflake_json(&json)?)
             }
         }
+    }
+
+    async fn actual_plan(
+        &mut self,
+        dialect: Dialect,
+        sql: &str,
+        cancel: &CancelHandle,
+    ) -> Result<Plan, QueryError> {
+        if !sql_text::read_only::is_read_only_query(sql) {
+            return Err(QueryError::Server(
+                "an actual plan runs the statement, so it takes one statement that only reads"
+                    .into(),
+            ));
+        }
+        let mut plan = match dialect {
+            Dialect::TSql => self.statistics_xml(sql, cancel).await?,
+            Dialect::Postgres => {
+                let output = self
+                    .execute(
+                        &format!("explain (analyze, format json) {}", trimmed(sql)),
+                        cancel,
+                    )
+                    .await?;
+                let json = first_text(&output)
+                    .ok_or_else(|| QueryError::Server("EXPLAIN returned no plan".into()))?;
+                parse_postgres_json(&json)?
+            }
+            Dialect::Sqlite | Dialect::Snowflake => {
+                return Err(QueryError::Server(
+                    "this database gives no actual plan; use the estimated one".into(),
+                ));
+            }
+        };
+        plan.mode = PlanMode::Actual;
+        Ok(plan)
+    }
+
+    /// With `STATISTICS XML` on, SQL Server runs the statement and sends its
+    /// actual plan as one more result set.
+    async fn statistics_xml(
+        &mut self,
+        sql: &str,
+        cancel: &CancelHandle,
+    ) -> Result<Plan, QueryError> {
+        let Self::Tds(connection) = self else {
+            return Err(QueryError::Server("not a SQL Server connection".into()));
+        };
+        let ran = match connection
+            .execute_draining("set statistics xml on", cancel)
+            .await
+        {
+            // One row per result set is enough: the plan is a result set of one row.
+            Ok(_) => connection.execute_draining(sql, cancel).await,
+            Err(error) => Err(error),
+        };
+        let off = connection
+            .execute_draining("set statistics xml off", &CancelHandle::new())
+            .await;
+        if let Err(error) = off {
+            return Err(QueryError::ConnectionLost(format!(
+                "could not turn STATISTICS XML off: {error}"
+            )));
+        }
+        let output = ran?;
+        let mut plan = Plan::default();
+        let mut raw = Vec::new();
+        let plans = output.result_sets.iter().filter(|set| {
+            set.columns
+                .first()
+                .is_some_and(|column| column.name == SHOWPLAN_COLUMN)
+        });
+        for set in plans {
+            for row in &set.rows {
+                let Some(Value::Text(xml)) = row.first() else {
+                    continue;
+                };
+                let part = parse_showplan_xml(xml)?;
+                plan.roots.extend(part.roots);
+                raw.push(part.raw);
+            }
+        }
+        if raw.is_empty() {
+            return Err(QueryError::Server("STATISTICS XML returned no plan".into()));
+        }
+        plan.raw = raw.join("\n");
+        Ok(plan)
     }
 
     /// With `SHOWPLAN_XML` on, SQL Server plans each batch instead of running it.
@@ -598,6 +772,23 @@ mod tests {
             scan.detail.as_deref(),
             Some("ID; 1 of 1 partitions, 512 bytes")
         );
+    }
+
+    #[test]
+    fn reads_actual_rows_and_times() {
+        let server =
+            parse_showplan_xml(include_str!("../fixtures/plans/sqlserver-actual.xml")).unwrap();
+        let root = &server.roots[0];
+        assert_eq!(root.actual_rows, Some(1000.0));
+        assert!(root.actual_ms.is_some());
+        assert_eq!(root.children[0].actual_rows, Some(100.0));
+        let postgres =
+            parse_postgres_json(include_str!("../fixtures/plans/postgres-actual.json")).unwrap();
+        assert_eq!(postgres.roots[0].actual_rows, Some(1000.0));
+        assert!(postgres.roots[0].actual_ms.unwrap() > 0.0);
+        let estimated =
+            parse_postgres_json(include_str!("../fixtures/plans/postgres.json")).unwrap();
+        assert_eq!(estimated.roots[0].actual_rows, None);
     }
 
     #[test]

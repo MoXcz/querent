@@ -5,11 +5,14 @@
 
 use sql_db::{CancelHandle, CatalogObject, Column, ObjectKind, ProfileSource};
 
-use helpers::{connect, explains_the_join, profiles_every_type_of, profiles_orders};
+use helpers::{
+    connect, explains_the_join, profiles_every_type_of, profiles_orders, runs_for_an_actual_plan,
+};
 
 #[cfg(test)]
 mod helpers {
     use super::{CancelHandle, CatalogObject, Column, ObjectKind, ProfileSource};
+    use sql_db::PlanMode;
     use sql_db::{Connection, ConnectionSettings, Dialect};
 
     pub async fn connect(variable: &str) -> (Connection, Dialect) {
@@ -105,6 +108,32 @@ mod helpers {
         assert_eq!(profile.rows, 1);
         assert!(profile.columns.iter().all(|column| column.count == 1));
     }
+
+    pub async fn runs_for_an_actual_plan(variable: &str) {
+        let (mut connection, dialect) = connect(variable).await;
+        let cancel = CancelHandle::new();
+        let plan = connection
+            .plan(
+                dialect,
+                "select c.name, o.amount from orders o join customers c on c.id = o.customer_id",
+                PlanMode::Actual,
+                &cancel,
+            )
+            .await
+            .unwrap();
+        assert_eq!(plan.mode, PlanMode::Actual);
+        assert_eq!(plan.roots[0].actual_rows, Some(1000.0));
+        let write = connection
+            .plan(dialect, "delete from orders", PlanMode::Actual, &cancel)
+            .await;
+        assert!(write.is_err());
+        // The session runs statements normally afterwards.
+        let output = connection
+            .execute("select count(*) from orders", &cancel)
+            .await
+            .unwrap();
+        assert_eq!(output.result_sets.len(), 1);
+    }
 }
 
 #[tokio::test]
@@ -181,4 +210,16 @@ async fn sql_server_profiles_types_without_an_order() {
         "select cast(1 as bit) as b, cast('<a/>' as xml) as x, cast('0E3B5C9A-1F43-4C5E-9D3A-2B1F0C7E8A11' as uniqueidentifier) as g, N'text' as t, cast(2.5 as money) as m, cast('2024-01-01 10:00 +00:00' as datetimeoffset) as ts, cast(1.5 as float) as f, cast('x' as varchar(max)) as vm",
     )
     .await;
+}
+
+#[tokio::test]
+#[ignore = "needs a PostgreSQL server"]
+async fn postgres_gives_an_actual_plan() {
+    runs_for_an_actual_plan("QUERENT_PG_URL").await;
+}
+
+#[tokio::test]
+#[ignore = "needs a SQL Server"]
+async fn sql_server_gives_an_actual_plan() {
+    runs_for_an_actual_plan("QUERENT_SQLSERVER").await;
 }
