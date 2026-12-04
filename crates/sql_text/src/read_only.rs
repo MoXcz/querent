@@ -9,6 +9,21 @@ use crate::completion::{Kind, Token, tokenize};
 /// disqualifies it.
 #[must_use]
 pub fn is_read_only_query(text: &str) -> bool {
+    is_read_only_query_with(text, Calls::KnownOnly)
+}
+
+/// Which function calls a read may make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Calls {
+    /// Only common built-ins; any other function might write.
+    KnownOnly,
+    /// Any; for a connection where the server itself refuses writes.
+    Any,
+}
+
+/// [`is_read_only_query`], with a choice of which calls pass.
+#[must_use]
+pub fn is_read_only_query_with(text: &str, calls: Calls) -> bool {
     const READS: [&str; 4] = ["select", "with", "values", "table"];
     // A blank line inside a statement is not a second statement to the server.
     if crate::split(text, crate::Delimiters::Semicolon).len() != 1 {
@@ -18,13 +33,24 @@ pub fn is_read_only_query(text: &str) -> bool {
     let mut words = tokens.iter().filter_map(Token::word);
     let reads = words.next().is_some_and(|first| is_one_of(first, &READS))
         && !words.any(|word| is_one_of(word, NOT_READS));
-    let unknown_call = tokens.windows(2).any(|pair| match pair {
-        [word, open] if open.kind == Kind::Open => word
-            .word()
-            .is_some_and(|word| !is_one_of(word, NOT_CALLS) && !is_one_of(word, BUILT_INS)),
+    let called = |pair: &[Token], list: &[&str]| match pair {
+        [word, open] if open.kind == Kind::Open => {
+            word.word().is_some_and(|word| is_one_of(word, list))
+        }
         _ => false,
-    });
-    reads && !unknown_call && !has_second_select(&tokens)
+    };
+    // These act outside the transaction, so a server in read-only mode does not stop them.
+    let side_effect = tokens
+        .windows(2)
+        .any(|pair| called(pair, SIDE_EFFECT_CALLS));
+    let unknown_call = calls == Calls::KnownOnly
+        && tokens.windows(2).any(|pair| match pair {
+            [word, open] if open.kind == Kind::Open => word
+                .word()
+                .is_some_and(|word| !is_one_of(word, NOT_CALLS) && !is_one_of(word, BUILT_INS)),
+            _ => false,
+        });
+    reads && !side_effect && !unknown_call && !has_second_select(&tokens)
 }
 
 /// The first word of `text` that changes data or runs code that could, with
@@ -220,6 +246,67 @@ const NOT_CALLS: &[&str] = &[
     "range",
 ];
 
+/// Functions with effects a read-only transaction or file does not stop:
+/// other sessions, server files and settings, other connections, locks.
+const SIDE_EFFECT_CALLS: &[&str] = &[
+    "pg_terminate_backend",
+    "pg_cancel_backend",
+    "pg_reload_conf",
+    "pg_rotate_logfile",
+    "pg_advisory_lock",
+    "pg_advisory_lock_shared",
+    "pg_advisory_xact_lock",
+    "pg_advisory_xact_lock_shared",
+    "pg_try_advisory_lock",
+    "pg_try_advisory_lock_shared",
+    "pg_try_advisory_xact_lock",
+    "pg_try_advisory_xact_lock_shared",
+    "pg_read_file",
+    "pg_read_binary_file",
+    "pg_ls_dir",
+    "pg_stat_file",
+    "pg_sleep",
+    "pg_sleep_for",
+    "pg_sleep_until",
+    "pg_notify",
+    "pg_stat_reset",
+    "pg_stat_reset_shared",
+    "pg_stat_reset_single_table_counters",
+    "pg_switch_wal",
+    "pg_create_restore_point",
+    "pg_logical_emit_message",
+    "pg_create_physical_replication_slot",
+    "pg_create_logical_replication_slot",
+    "pg_drop_replication_slot",
+    "pg_promote",
+    "pg_file_write",
+    "pg_file_unlink",
+    "pg_file_rename",
+    "pg_rename_file",
+    "dblink_connect_u",
+    "dblink_open",
+    "dblink_fetch",
+    "set_config",
+    "query_to_xml",
+    "query_to_xml_and_xmlschema",
+    "dblink",
+    "dblink_exec",
+    "dblink_connect",
+    "dblink_send_query",
+    "lo_import",
+    "lo_export",
+    "nextval",
+    "setval",
+    "load_extension",
+    "readfile",
+    "writefile",
+    "edit",
+    "openrowset",
+    "opendatasource",
+    "openquery",
+    "system$wait",
+];
+
 /// Common read-only functions; any other call stops the early cancel.
 const BUILT_INS: &[&str] = &[
     "count",
@@ -314,11 +401,90 @@ const BUILT_INS: &[&str] = &[
     "float",
     "int",
     "bigint",
+    "greatest",
+    "least",
+    "sign",
+    "mod",
+    "exp",
+    "ln",
+    "log",
+    "log10",
+    "pi",
+    "split_part",
+    "regexp_replace",
+    "regexp_substr",
+    "regexp_like",
+    "regexp_matches",
+    "instr",
+    "printf",
+    "typeof",
+    "date",
+    "time",
+    "datetime",
+    "strftime",
+    "julianday",
+    "json_extract",
+    "jsonb_extract_path_text",
+    "json_build_object",
+    "jsonb_array_elements",
+    "json_array_elements",
+    "to_number",
+    "try_to_number",
+    "try_to_date",
+    "parse_json",
+    "split",
+    "array_size",
+    "current_setting",
+    "current_user",
+    "session_user",
+    "current_database",
+    "current_schema",
+    "current_timestamp",
+    "current_time",
+    "version",
+    "db_name",
+    "schema_name",
+    "object_name",
+    "object_id",
+    "eomonth",
+    "datefromparts",
+    "string_split",
+    "percentile_cont",
+    "percentile_disc",
+    "stddev",
+    "stdev",
+    "variance",
+    "var",
+    "median",
+    "mode",
+    "approx_count_distinct",
+    "count_big",
+    "bool_and",
+    "bool_or",
+    "age",
+    "interval",
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn any_call_passes_only_when_the_server_refuses_writes() {
+        let sql = "select my_report(1) from orders";
+        assert!(!is_read_only_query(sql));
+        assert!(is_read_only_query_with(sql, Calls::Any));
+        assert!(!is_read_only_query_with("delete from orders", Calls::Any));
+        assert!(!is_read_only_query_with("select 1; select 2", Calls::Any));
+        assert!(is_read_only_query("select current_setting('search_path')"));
+        for sql in [
+            "select pg_terminate_backend(42)",
+            "select dblink_exec('host=x', 'delete from t')",
+            "select set_config('transaction_read_only', 'off', true)",
+        ] {
+            assert!(!is_read_only_query_with(sql, Calls::Any), "{sql}");
+        }
+    }
 
     #[test]
     fn read_only_queries() {
