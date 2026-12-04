@@ -33,6 +33,7 @@ mod updater;
 mod workspace;
 
 use gpui_kit::base::actions::{SelectDown, SelectUp};
+use gpui_kit::component::TitleBar;
 use gpui_kit::component::input::DeleteToPreviousWordStart;
 use gpui_kit::{
     App, AppContext as _, AssetSource, Bounds, KeyBinding, SharedString, WindowBounds,
@@ -283,13 +284,20 @@ fn sidebar_bindings() -> Vec<KeyBinding> {
 }
 
 fn open_main_window(cx: &mut App) {
+    // macOS keeps its native title bar; elsewhere Querent draws its own.
+    let base = if cfg!(target_os = "macos") {
+        WindowOptions::default()
+    } else {
+        TitleBar::window_options()
+    };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
             size(px(1200.), px(800.)),
             cx,
         ))),
-        ..WindowOptions::default()
+        window_decorations: Some(workspace::window_decorations(cx)),
+        ..base
     };
     let opened = gpui_kit::open_window(options, cx, |window, cx| {
         window.set_window_title("Querent");

@@ -10,14 +10,14 @@ use gpui_kit::component::separator::Separator;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, h_resizable,
+    ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _, h_flex, h_resizable,
     resizable_panel, v_flex,
 };
 use gpui_kit::{
     Action, App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Task, Window, actions, div,
-    px,
+    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Task, Window,
+    WindowDecorations, actions, div, prelude::FluentBuilder as _, px, rems,
 };
 
 use crate::command_palette::{self, OpenCommandPalette, OpenSettings};
@@ -1369,6 +1369,63 @@ impl Workspace {
             .child(div().flex_1().min_h_0().child(content))
     }
 
+    /// The sidebar toggle and Settings, in a bar that also moves the window
+    /// and holds its buttons where Querent draws its own frame.
+    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (sidebar_icon, sidebar_tooltip) = self.sidebar_toggle_look();
+        TitleBar::new()
+            // In rems, so the bar grows with the interface size.
+            .h(rems(2.125))
+            .child(
+                h_flex()
+                    .size_full()
+                    .gap_2()
+                    .child(
+                        Button::new("toggle-sidebar")
+                            .ghost()
+                            .xsmall()
+                            .icon(sidebar_icon)
+                            .accessibility_label(sidebar_tooltip)
+                            .tooltip_with_action(
+                                sidebar_tooltip,
+                                &ToggleSidebar,
+                                Some(WORKSPACE_CONTEXT),
+                            )
+                            // Keeps the button out of the bar's drag area, which on
+                            // Windows would take its clicks.
+                            .occlude()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_sidebar(&ToggleSidebar, window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Querent"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("open-settings")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Settings)
+                            .accessibility_label("Settings")
+                            .tooltip_with_action("Settings", &OpenSettings, Some(WORKSPACE_CONTEXT))
+                            .occlude()
+                            .on_click(|_, window, cx| command_palette::open_settings(window, cx)),
+                    )
+                    .child(div().w_1()),
+            )
+    }
+
+    fn sidebar_toggle_look(&self) -> (IconName, &'static str) {
+        match self.sidebar_visibility {
+            SidebarVisibility::Shown => (IconName::PanelLeftClose, "Hide the sidebar"),
+            SidebarVisibility::Hidden => (IconName::PanelLeftOpen, "Show the sidebar"),
+        }
+    }
+
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = self.active_tab().map(|tab| tab.read(cx));
         let status = tab.map_or_default(|tab| tab.run_status(cx));
@@ -1384,10 +1441,9 @@ impl Workspace {
                     format!("{command}: {message}; retry in {}s", wait.as_secs())
                 }
             });
-        let (sidebar_icon, sidebar_tooltip) = match self.sidebar_visibility {
-            SidebarVisibility::Shown => (IconName::PanelLeftClose, "Hide the sidebar"),
-            SidebarVisibility::Hidden => (IconName::PanelLeftOpen, "Show the sidebar"),
-        };
+        let (sidebar_icon, sidebar_tooltip) = self.sidebar_toggle_look();
+        // Without a title bar of Querent's own, these stay in the status bar.
+        let in_status_bar = !DRAWS_TITLE_BAR;
         let sections = [
             server_status.map(SharedString::from),
             status.target,
@@ -1398,7 +1454,7 @@ impl Workspace {
             h_flex()
                 .min_w_0()
                 .gap_3()
-                .child(
+                .children(in_status_bar.then(|| {
                     Button::new("toggle-sidebar")
                         .ghost()
                         .xsmall()
@@ -1411,8 +1467,8 @@ impl Workspace {
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_sidebar(&ToggleSidebar, window, cx);
-                        })),
-                )
+                        }))
+                }))
                 .children(vim_status.map(|mode| {
                     div()
                         .min_w_16()
@@ -1421,23 +1477,32 @@ impl Workspace {
                 }))
                 .child(div().min_w_0().truncate().child(status.message)),
         );
+        let sections: Vec<SharedString> = sections.into_iter().flatten().collect();
+        let count = sections.len();
         sections
             .into_iter()
-            .flatten()
-            .fold(bar, |bar, section| {
-                bar.right(div().flex_none().child(section))
-                    .right(Separator::vertical().h_3())
+            .enumerate()
+            .fold(bar, |bar, (index, section)| {
+                let bar = bar.right(div().flex_none().child(section));
+                // A separator between sections, and before the Settings button.
+                if index + 1 < count || in_status_bar {
+                    bar.right(Separator::vertical().h_3())
+                } else {
+                    bar
+                }
             })
-            .right(
-                Button::new("open-settings")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Settings)
-                    .accessibility_label("Settings")
-                    .tooltip_with_action("Settings", &OpenSettings, Some(WORKSPACE_CONTEXT))
-                    // Opened directly: with nothing focused an action would not reach the workspace.
-                    .on_click(|_, window, cx| command_palette::open_settings(window, cx)),
-            )
+            .when(in_status_bar, |bar| {
+                bar.right(
+                    Button::new("open-settings")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Settings)
+                        .accessibility_label("Settings")
+                        .tooltip_with_action("Settings", &OpenSettings, Some(WORKSPACE_CONTEXT))
+                        // Opened directly: with nothing focused an action would not reach the workspace.
+                        .on_click(|_, window, cx| command_palette::open_settings(window, cx)),
+                )
+            })
     }
 
     /// Ways to start, over a tab that has nothing in it, until there is a connection.
@@ -1583,6 +1648,9 @@ impl Render for Workspace {
             }))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .when(DRAWS_TITLE_BAR, |workspace| {
+                workspace.child(self.render_title_bar(cx))
+            })
             .child(
                 h_flex().flex_1().min_h_0().child(
                     h_resizable("workspace-split")
@@ -1667,6 +1735,18 @@ fn close_question(title: &str, modified: bool, open_transaction: bool) -> Option
         ),
     };
     Some(CloseQuestion { title, description })
+}
+
+/// macOS keeps its native title bar.
+const DRAWS_TITLE_BAR: bool = !cfg!(target_os = "macos");
+
+/// Linux only: Querent's own frame and title bar, or the window manager's.
+pub fn window_decorations(cx: &App) -> WindowDecorations {
+    if cfg!(target_os = "linux") && crate::settings::get(cx).system_title_bar {
+        WindowDecorations::Server
+    } else {
+        WindowDecorations::Client
+    }
 }
 
 /// Shows an error notification with a Copy button; toast text cannot be selected.

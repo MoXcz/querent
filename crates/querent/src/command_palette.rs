@@ -394,7 +394,8 @@ pub fn open_settings(window: &mut Window, cx: &mut App) {
                                 "Built-in Solitude, or a theme from ~/.config/querent/themes.",
                             ),
                         )
-                        .item(interface_size_item()),
+                        .item(interface_size_item())
+                        .items(cfg!(target_os = "linux").then(system_title_bar_item)),
                 )
                 .group(
                     SettingGroup::new().title("Editor").item(
@@ -474,6 +475,28 @@ fn querent_cli_item() -> SettingItem {
     .description(
         "The command line coding agents use. Installs into ~/.local/bin (Linux) or %LOCALAPPDATA%\\Programs\\Querent (Windows); updates replace it.",
     )
+}
+
+fn system_title_bar_item() -> SettingItem {
+    SettingItem::new(
+        "System title bar",
+        SettingField::switch(
+            |cx| settings::get(cx).system_title_bar,
+            |enabled, cx| {
+                settings::update(cx, |settings| settings.system_title_bar = enabled);
+                let decorations = crate::workspace::window_decorations(cx);
+                for handle in cx.windows() {
+                    let applied = handle.update(cx, |_, window, _| {
+                        window.request_decorations(decorations);
+                    });
+                    if let Err(error) = applied {
+                        tracing::debug!(%error, "window closed before its decorations changed");
+                    }
+                }
+            },
+        ),
+    )
+    .description("The window manager draws the title bar and frame instead of Querent.")
 }
 
 fn interface_size_item() -> SettingItem {

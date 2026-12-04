@@ -41,6 +41,8 @@ pub struct Settings {
     pub run_statement_ends_at: StatementEnd,
     /// Ask GitHub for a newer release at startup.
     pub check_for_updates: bool,
+    /// Linux: the window manager draws the title bar and frame instead of Querent.
+    pub system_title_bar: bool,
     /// Where "Install querent-cli" put it; an update replaces it there.
     pub querent_cli_path: Option<PathBuf>,
 }
@@ -95,6 +97,7 @@ impl Default for Settings {
             row_limit: 50_000,
             run_statement_ends_at: StatementEnd::Semicolon,
             check_for_updates: true,
+            system_title_bar: false,
             querent_cli_path: None,
         }
     }
@@ -245,6 +248,7 @@ mod tests {
             row_limit: 1_000,
             run_statement_ends_at: StatementEnd::BlankLine,
             check_for_updates: false,
+            system_title_bar: true,
             querent_cli_path: Some(PathBuf::from("/home/me/.local/bin/querent-cli")),
         };
         let text = toml::to_string_pretty(&settings).unwrap();

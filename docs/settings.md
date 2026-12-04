@@ -1,6 +1,10 @@
 # Settings
 
-Open Settings with `Ctrl+,` or the gear in the status bar, or find any setting by name in the command palette (`Ctrl+Shift+P`). Settings cover the theme, interface size, vim mode, explorer grouping, format style and row limit, and are saved in `~/.config/querent/settings.toml`.
+Open Settings with `Ctrl+,` or the gear in the title bar (the status bar on macOS), or find any setting by name in the command palette (`Ctrl+Shift+P`). Settings cover the theme, interface size, vim mode, explorer grouping, format style and row limit, and are saved in `~/.config/querent/settings.toml`.
+
+## Title bar
+
+On Linux and Windows, Querent draws its own title bar with the sidebar toggle, Settings and, where Querent draws the window frame, the window buttons. Drag it to move the window; double-click it to maximize. On Linux, **System title bar** in Settings hands the title bar and frame back to the window manager. A tiling window manager such as Hyprland draws no frame and shows no window buttons either way. macOS keeps its native title bar, and the sidebar toggle and Settings stay in the status bar.
 
 ## Themes
 
