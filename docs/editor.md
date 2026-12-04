@@ -13,7 +13,7 @@ On SQL Server and PostgreSQL an expanded table lists its keys, checks and indexe
 
 ## Results
 
-Above the grid sit a tab per result set, Messages, the row count, and an Export menu for CSV and JSON.
+Above the grid sit a tab per result set, Chart, Profile, Plan, Messages, the row count, and an Export menu for CSV and JSON.
 
 | To | Do |
 | --- | --- |
@@ -45,6 +45,25 @@ The **Chart** tab draws the rows the grid shows, so filters apply to it. Auto pi
 | Split | a column whose values each get a series |
 
 A scatter chart draws each row and combines nothing. What a chart leaves out or merges is said next to its title: up to 8 series, 100 categories, 1,500 points on a line and 4,000 dots, and loaded rows only when the row limit cut the result.
+
+### Profile
+
+The **Profile** tab describes every column at once: count, nulls, distinct values, minimum, the 25%, 50% and 75% quartiles of number columns, and maximum. It first covers the loaded rows. **Profile on server** runs the last query again inside one aggregate query per 48 columns, so the numbers cover every row the server has; Cancel stops it there. The button is also under a selected column's statistics, and in the command palette.
+
+Only a run of one `SELECT` that returned one result can be profiled on the server, since the statement runs again. SQL Server cannot profile a query that ends in `ORDER BY`, starts with `WITH`, or returns two columns with one name or a column with none, since it wraps the query in a CTE. A type with no order (`bit`, `uuid` on PostgreSQL) gets no minimum or maximum, and one with no equality (`xml`, `json`) no distinct count.
+
+### Plan
+
+**Explain** in the toolbar, or "Explain statement" in the command palette, shows the estimated plan of the selection or the statement under the cursor; nothing runs. Each step shows its table or index, a condition, its estimated rows, and a bar for its own share of the total cost. **Copy plan** copies the plan as the server sent it.
+
+| Database | Asks for | Costs and rows |
+| --- | --- | --- |
+| SQL Server, Fabric | `SET SHOWPLAN_XML ON`, then the batch | yes |
+| PostgreSQL | `EXPLAIN (FORMAT JSON)` | yes |
+| SQLite | `EXPLAIN QUERY PLAN` | no |
+| Snowflake | `EXPLAIN USING JSON` | partitions and bytes in the step's text |
+
+PostgreSQL, SQLite and Snowflake explain one statement at a time. An actual plan, which runs the statement, is not offered.
 
 ### Errors
 

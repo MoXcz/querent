@@ -39,6 +39,7 @@ use crate::settings::{self, SettingsStore};
 use crate::sql_language::{SqlCompletions, SqlHover, TabTarget};
 use crate::tokio_bridge;
 
+mod analysis;
 mod chart;
 mod files;
 pub use files::{FileText, read_sql_file};
@@ -77,7 +78,11 @@ actions!(
         /// Cut the selection, or the whole line with nothing selected.
         CutSelectionOrLine,
         /// Paste; a whole line copied with nothing selected goes above the cursor's line.
-        PasteSelectionOrLine
+        PasteSelectionOrLine,
+        /// Show the estimated plan of the selection or the statement under the cursor.
+        ExplainQuery,
+        /// Profile every column of the last query's result on the server.
+        ProfileOnServer
     ]
 );
 
@@ -172,6 +177,8 @@ enum ResultView {
     #[default]
     Grid,
     Chart,
+    Profile,
+    Plan,
     Messages,
 }
 
@@ -210,6 +217,8 @@ pub struct QueryTab {
     /// What the results window shows.
     view: ResultView,
     chart: chart::ChartState,
+    profile: analysis::ProfileState,
+    plan: analysis::PlanState,
     /// Takes the focus when the results window shows no grid.
     results_focus: FocusHandle,
     grid_keys: GridKeys,
@@ -331,6 +340,8 @@ impl QueryTab {
             shown_index: 0,
             view: ResultView::default(),
             chart: chart::ChartState::default(),
+            profile: analysis::ProfileState::default(),
+            plan: analysis::PlanState::default(),
             results_focus: cx.focus_handle(),
             grid_keys: GridKeys::default(),
             last_window: TabWindow::default(),
@@ -1036,6 +1047,7 @@ impl QueryTab {
             return;
         }
         self.stop_running_query(cx);
+        self.make_way_for_run();
         self.export_notice = None;
         let limit = self.row_limit(cx);
         let config = self.connection_config(cx);
@@ -1295,10 +1307,13 @@ impl QueryTab {
         if let QueryState::Running {
             cancel, cancelling, ..
         } = &mut self.state
-            && !*cancelling
         {
-            cancel.cancel();
-            *cancelling = true;
+            if !*cancelling {
+                cancel.cancel();
+                *cancelling = true;
+                cx.notify();
+            }
+        } else if self.cancel_jobs() {
             cx.notify();
         }
     }
@@ -1395,6 +1410,22 @@ impl QueryTab {
                     .on_click(
                         cx.listener(|this, _, window, cx| this.run_query(&RunQuery, window, cx)),
                     ),
+            )
+            .child(
+                Button::new("explain")
+                    .ghost()
+                    .small()
+                    .icon(LucideIcon::ListTree)
+                    .accessibility_label("Explain")
+                    .tooltip_with_action(
+                        "Estimated plan of the selection, or the statement under the cursor; nothing runs",
+                        &ExplainQuery,
+                        Some(KEY_CONTEXT),
+                    )
+                    .disabled(running)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.explain(&ExplainQuery, window, cx);
+                    })),
             )
             .child(
                 Button::new("format")
@@ -1511,6 +1542,10 @@ impl Render for QueryTab {
             .on_action(cx.listener(Self::run_query))
             .on_action(cx.listener(Self::run_all))
             .on_action(cx.listener(Self::cancel_query))
+            .on_action(cx.listener(Self::explain))
+            .on_action(cx.listener(|this, _: &ProfileOnServer, window, cx| {
+                this.profile_on_server(window, cx);
+            }))
             .on_action(cx.listener(Self::export_csv))
             .on_action(cx.listener(Self::export_json))
             .on_action(cx.listener(Self::format_sql))

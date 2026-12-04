@@ -97,7 +97,14 @@ fn main() -> anyhow::Result<()> {
 // Icons beyond gpui-kit's default set, embedded one by one.
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [CircleStop, DatabaseZap, Download, ListFilter, WandSparkles]
+    [
+        CircleStop,
+        DatabaseZap,
+        Download,
+        ListFilter,
+        ListTree,
+        WandSparkles
+    ]
 );
 
 struct AppAssets;

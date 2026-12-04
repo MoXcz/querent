@@ -13,8 +13,8 @@ use gpui_kit::{
 };
 
 use crate::query_tab::{
-    CancelQuery, ExportCsv, ExportJson, FormatSql, RefreshSchema, RunAll, RunQuery, SaveFile,
-    SaveFileAs, SignOut, ToggleVimMode,
+    CancelQuery, ExplainQuery, ExportCsv, ExportJson, FormatSql, ProfileOnServer, RefreshSchema,
+    RunAll, RunQuery, SaveFile, SaveFileAs, SignOut, ToggleVimMode,
 };
 use crate::release_notes::ShowReleaseNotes;
 use crate::settings::{self, InterfaceSize};
@@ -72,11 +72,23 @@ fn command(
     }
 }
 
-fn commands(cx: &App) -> Vec<PaletteCommand> {
-    let mut commands = vec![
+fn query_commands() -> Vec<PaletteCommand> {
+    vec![
         command("Query", "Run statement", &["execute", "query"], RunQuery),
         command("Query", "Run all", &["execute", "script"], RunAll),
         command("Query", "Cancel query", &["stop"], CancelQuery),
+        command(
+            "Query",
+            "Explain statement (estimated plan)",
+            &["plan", "showplan", "cost", "performance"],
+            ExplainQuery,
+        ),
+        command(
+            "Query",
+            "Profile result on server",
+            &["statistics", "columns", "distinct", "nulls", "quartiles"],
+            ProfileOnServer,
+        ),
         command("Query", "Export result as CSV", &["save", "csv"], ExportCsv),
         command(
             "Query",
@@ -85,6 +97,12 @@ fn commands(cx: &App) -> Vec<PaletteCommand> {
             ExportJson,
         ),
         command("Query", "Format SQL", &["pretty", "indent"], FormatSql),
+    ]
+}
+
+fn commands(cx: &App) -> Vec<PaletteCommand> {
+    let mut commands = query_commands();
+    commands.extend(vec![
         command("Tabs", "New tab", &["open"], NewTab),
         command("Files", "Open file", &["sql", "load"], OpenFile),
         command(
@@ -146,7 +164,7 @@ fn commands(cx: &App) -> Vec<PaletteCommand> {
             &["delete", "forget", "erase"],
             ClearHistory,
         ),
-    ];
+    ]);
     commands.extend(view_commands(cx));
     commands.extend(settings_commands(cx));
     let selected = themes::selected(cx);

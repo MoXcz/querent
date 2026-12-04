@@ -61,10 +61,10 @@ Vim keys are on by default; turn them off in Settings or with "Vim mode" in the 
 | Page | Covers |
 | --- | --- |
 | [Connections](docs/connections.md) | sign-in methods, connection strings, encryption, Production and Read-only, where secrets are stored |
-| [Editor](docs/editor.md) | the explorer, results grid, completion, files, session and history, running without the UI |
+| [Editor](docs/editor.md) | the explorer, results grid, charts, column profiles, query plans, completion, files, session and history |
 | [dbt](docs/dbt.md) | the dbt view: models, lineage, compiled SQL, previews |
 | [Iceberg](docs/iceberg.md) | Iceberg REST catalogs: tables, snapshots, manifests and data files |
-| [Agents](docs/agents.md) | `querent-cli`: saved connections, schemas and read-only queries as JSON for coding agents |
+| [Agents](docs/agents.md) | `querent-cli`: saved connections, schemas, read-only queries, column profiles and plans as JSON for coding agents |
 | [Settings](docs/settings.md) | themes, language servers, config files |
 | [Vim](docs/vim.md) | supported modes, motions and operators |
 

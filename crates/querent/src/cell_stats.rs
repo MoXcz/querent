@@ -1,9 +1,9 @@
 //! What the selected grid cells add up to, and a selected column's statistics.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::SharedString;
-use sql_db::Value;
+use sql_db::{ColumnProfile, Profile, ResultSet, Value};
 
 use crate::column_menu::CellKey;
 use crate::results_table::{SelectedCells, single_line};
@@ -120,7 +120,7 @@ fn describe<'a>(values: impl Iterator<Item = &'a Value>) -> Vec<(&'static str, S
     entries
 }
 
-fn shortened(value: &Value) -> SharedString {
+pub fn shortened(value: &Value) -> SharedString {
     let text = single_line(&value.to_string());
     match text.char_indices().nth(MAX_VALUE_CHARACTERS) {
         Some((end, _)) => format!("{}…", text.get(..end).unwrap_or(&text)).into(),
@@ -142,6 +142,61 @@ pub fn number(value: &Value) -> Option<f64> {
         | Value::Time(_)
         | Value::Timestamp(_) => None,
     }
+}
+
+/// Each column of the loaded rows as a server profile reports it, so one view shows both.
+pub fn profile_rows(result: &ResultSet) -> Profile {
+    let columns = result
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            let present: Vec<&Value> = result
+                .rows
+                .iter()
+                .filter_map(|row| row.get(index))
+                .filter(|value| **value != Value::Null)
+                .collect();
+            let distinct: HashSet<CellKey> =
+                present.iter().map(|value| CellKey::from(*value)).collect();
+            let numbers: Option<Vec<f64>> = present.iter().map(|value| number(value)).collect();
+            let quartiles =
+                numbers
+                    .filter(|numbers| !numbers.is_empty())
+                    .and_then(|mut numbers| {
+                        numbers.sort_by(f64::total_cmp);
+                        Some([
+                            quantile(&numbers, 0.25)?,
+                            quantile(&numbers, 0.5)?,
+                            quantile(&numbers, 0.75)?,
+                        ])
+                    });
+            ColumnProfile {
+                name: column.name.clone(),
+                type_name: column.type_name.clone(),
+                count: as_u64(present.len()),
+                nulls: as_u64(result.rows.len() - present.len()),
+                distinct: Some(as_u64(distinct.len())),
+                min: present
+                    .iter()
+                    .min_by(|left, right| left.compare(right))
+                    .map(|value| (*value).clone()),
+                max: present
+                    .iter()
+                    .max_by(|left, right| left.compare(right))
+                    .map(|value| (*value).clone()),
+                quartiles,
+            }
+        })
+        .collect();
+    Profile {
+        rows: as_u64(result.rows.len()),
+        columns,
+    }
+}
+
+fn as_u64(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 /// The sample deviation (n - 1), as pandas and SQL's `STDEV`; `None` for fewer than two.
@@ -330,6 +385,38 @@ pub fn group_digits(number: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profiles_loaded_rows_like_the_server() {
+        let column = |name: &str| sql_db::Column {
+            name: name.to_owned(),
+            type_name: String::new(),
+        };
+        let text = |text: &str| Value::Text(text.to_owned());
+        let result = ResultSet::new(
+            vec![column("n"), column("label")],
+            vec![
+                vec![Value::Int(1), text("a")],
+                vec![Value::Int(2), text("b")],
+                vec![Value::Int(3), text("b")],
+                vec![Value::Int(4), Value::Null],
+                vec![Value::Null, text("c")],
+            ],
+        );
+        let profile = profile_rows(&result);
+        assert_eq!(profile.rows, 5);
+        let [n, label] = profile.columns.as_slice() else {
+            panic!("two columns");
+        };
+        assert_eq!((n.count, n.nulls, n.distinct), (4, 1, Some(4)));
+        assert_eq!(n.quartiles, Some([1.75, 2.5, 3.25]));
+        assert_eq!(
+            (&n.min, &n.max),
+            (&Some(Value::Int(1)), &Some(Value::Int(4)))
+        );
+        assert_eq!((label.distinct, label.quartiles), (Some(3), None));
+        assert_eq!(label.max, Some(text("c")));
+    }
 
     fn text(entries: &[(&'static str, SharedString)]) -> String {
         entries

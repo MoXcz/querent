@@ -79,7 +79,8 @@ impl QueryTab {
     ) {
         self.shown_index = index;
         self.grid_keys.reset();
-        if shown.columns.is_empty() && self.view == ResultView::Chart {
+        if shown.columns.is_empty() && matches!(self.view, ResultView::Chart | ResultView::Profile)
+        {
             self.view = ResultView::Grid;
         }
         let same_columns = self
@@ -98,6 +99,7 @@ impl QueryTab {
         // The filter text stays while results change, so it applies to this one too.
         self.schedule_filter(cx);
         self.refresh_chart(cx);
+        self.refresh_local_profile(cx);
         cx.notify();
     }
 
@@ -515,6 +517,17 @@ impl QueryTab {
                     stats
                         .truncated
                         .then(|| div().text_color(muted).child("loaded rows only")),
+                )
+                .child(
+                    Button::new("column-profile-on-server")
+                        .ghost()
+                        .xsmall()
+                        .icon(LucideIcon::DatabaseZap)
+                        .label("Profile on server")
+                        .tooltip("Every column of every row, computed by the server")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.profile_on_server(window, cx);
+                        })),
                 ),
         )
     }
@@ -526,7 +539,27 @@ impl QueryTab {
         }
     }
 
+    /// A plan needs no run, so it shows over whatever the last run left.
+    fn render_plan_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let output = match &self.state {
+            QueryState::Done { output, .. } => Some(output),
+            QueryState::Idle
+            | QueryState::Running { .. }
+            | QueryState::Failed { .. }
+            | QueryState::Cancelled { .. } => None,
+        };
+        let empty = QueryOutput::default();
+        v_flex()
+            .size_full()
+            .child(self.render_result_switcher(output.unwrap_or(&empty), cx))
+            .child(div().flex_1().min_h_0().child(self.render_plan(cx)))
+            .into_any_element()
+    }
+
     pub(super) fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.view == ResultView::Plan {
+            return self.render_plan_view(cx);
+        }
         match &self.state {
             QueryState::Cancelled { elapsed } => div()
                 .size_full()
@@ -614,13 +647,19 @@ impl QueryTab {
                         .min_h_0()
                         // What is on screen is the previous run's until this one ends.
                         .when(self.is_running(), |body| body.opacity(0.35))
-                        .child(match self.view {
-                            ResultView::Chart => self.render_chart(cx),
-                            ResultView::Grid | ResultView::Messages => self.render_grid(cx),
-                        }),
+                        .child(self.render_result_body(cx)),
                 )
                 .children(self.render_results_footer(cx))
                 .into_any_element(),
+        }
+        .into_any_element()
+    }
+
+    fn render_result_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        match self.view {
+            ResultView::Chart => self.render_chart(cx),
+            ResultView::Profile => self.render_profile(cx),
+            ResultView::Grid | ResultView::Messages | ResultView::Plan => self.render_grid(cx),
         }
     }
 
@@ -670,6 +709,10 @@ impl QueryTab {
             .collect();
         if charted {
             views.push(("Chart".into(), SwitcherView::Chart));
+            views.push(("Profile".into(), SwitcherView::Profile));
+        }
+        if self.has_plan() {
+            views.push(("Plan".into(), SwitcherView::Plan));
         }
         if !output.messages.is_empty() {
             let label = format!("Messages · {}", output.messages.len());
@@ -678,6 +721,8 @@ impl QueryTab {
         let shown = match self.view {
             ResultView::Grid => SwitcherView::Result(self.shown_index),
             ResultView::Chart => SwitcherView::Chart,
+            ResultView::Profile => SwitcherView::Profile,
+            ResultView::Plan => SwitcherView::Plan,
             ResultView::Messages => SwitcherView::Messages,
         };
         let selected = views.iter().position(|(_, view)| *view == shown);
@@ -688,10 +733,9 @@ impl QueryTab {
         if tabs.is_empty() {
             return div().into_any_element();
         }
-        let result = self
-            .shown_result
-            .as_ref()
-            .filter(|result| self.view != ResultView::Messages && !result.columns.is_empty());
+        let result = self.shown_result.as_ref().filter(|result| {
+            matches!(self.view, ResultView::Grid | ResultView::Chart) && !result.columns.is_empty()
+        });
         let row_count = result.map(|result| {
             let shown = self.results.read(cx).delegate().shown_count();
             row_count_text(shown, result.rows.len())
@@ -707,6 +751,11 @@ impl QueryTab {
                 match views.get(*index).map(|(_, view)| *view) {
                     Some(SwitcherView::Result(index)) => this.select_result_set(index, cx),
                     Some(SwitcherView::Chart) => this.show_chart(cx),
+                    Some(SwitcherView::Profile) => this.show_profile(cx),
+                    Some(SwitcherView::Plan) => {
+                        this.view = ResultView::Plan;
+                        cx.notify();
+                    }
                     Some(SwitcherView::Messages) => {
                         this.view = ResultView::Messages;
                         cx.notify();
@@ -732,6 +781,8 @@ impl QueryTab {
 enum SwitcherView {
     Result(usize),
     Chart,
+    Profile,
+    Plan,
     Messages,
 }
 
