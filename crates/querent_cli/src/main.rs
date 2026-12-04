@@ -22,6 +22,8 @@ Usage:
   querent-cli connections                    Saved connections, without secrets
   querent-cli schema -c NAME [OPTIONS]       Tables, views and their columns
   querent-cli query -c NAME --sql SQL [...]  Run one reading statement
+  querent-cli profile -c NAME --table TABLE  Each column's counts, range and quartiles
+  querent-cli explain -c NAME --sql SQL      The estimated plan of one reading statement
   querent-cli --version
 
 Run `querent-cli <command> --help` for its options. Output is one JSON
@@ -85,6 +87,46 @@ messages?}. truncated means the server had more rows than --limit. Numbers
 stay numbers; decimals, dates and bytes are strings.
 ";
 
+const PROFILE_HELP: &str = "\
+Usage: querent-cli profile -c NAME --table TABLE [--database DB] [--timeout SECONDS]
+
+Computes on the server, in one scan per 48 columns: per column the count of
+values, nulls, distinct values, min and max, and the 25%, 50% and 75%
+quartiles of number columns. The table is looked up in the catalog first.
+
+Options:
+  -c, --connection NAME  A saved connection with agent access
+  --table TABLE          A table or view, as NAME or SCHEMA.NAME
+  --database DB          Instead of the connection's own database
+  --timeout SECONDS      Cancel on the server after this long, default 60
+
+Output: {connection, database, table: {schema, name, kind}, rows, columns:
+[{name, type, count, nulls, distinct?, min?, max?, quartiles?: {p25, p50,
+p75}}], elapsed_ms}. A field is missing when the type has no such
+aggregate (distinct of xml or json, min of bit or uuid) or every value is NULL.
+";
+
+const EXPLAIN_HELP: &str = "\
+Usage: querent-cli explain -c NAME (--sql SQL | --sql-file FILE) [OPTIONS]
+
+The estimated plan of one statement that only reads, checked as query
+checks it; the statement does not run. SQL Server and Fabric send
+SHOWPLAN_XML, PostgreSQL EXPLAIN (FORMAT JSON), SQLite EXPLAIN QUERY PLAN,
+Snowflake EXPLAIN USING JSON.
+
+Options:
+  -c, --connection NAME  A saved connection with agent access
+  --sql SQL              The statement
+  --sql-file FILE        UTF-8 file holding it; - reads stdin
+  --database DB          Instead of the connection's own database
+  --timeout SECONDS      Cancel on the server after this long, default 60
+
+Output: {connection, database, statements: [node], total_cost, elapsed_ms};
+node is {operator, object?, detail?, cost?, rows?, children?}. cost is the
+estimated cost of the step and all under it, in the server's own units;
+SQLite and Snowflake estimate no cost or rows (total_cost is null).
+";
+
 const DEFAULT_LIMIT: usize = 100;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -137,6 +179,8 @@ fn dispatch(arguments: &[String]) -> Result<String, CliError> {
         "connections" if wants_help => Ok(CONNECTIONS_HELP.trim_end().to_owned()),
         "schema" if wants_help => Ok(SCHEMA_HELP.trim_end().to_owned()),
         "query" if wants_help => Ok(QUERY_HELP.trim_end().to_owned()),
+        "profile" if wants_help => Ok(PROFILE_HELP.trim_end().to_owned()),
+        "explain" if wants_help => Ok(EXPLAIN_HELP.trim_end().to_owned()),
         "connections" => {
             Flags::parse(rest, &[], "connections")?;
             run::list_connections()
@@ -152,17 +196,31 @@ fn dispatch(arguments: &[String]) -> Result<String, CliError> {
                 },
             })
         }
+        "profile" => {
+            let mut flags = Flags::parse(rest, PROFILE_FLAGS, "profile")?;
+            let table = flags.required("--table").map_err(|error| {
+                error.with_hint("Run querent-cli schema -c NAME to list the tables")
+            })?;
+            run::run(Request {
+                connection: flags.required("--connection")?,
+                database: flags.take("--database"),
+                timeout: flags.timeout()?,
+                work: Work::Profile { table },
+            })
+        }
+        "explain" => {
+            let mut flags = Flags::parse(rest, EXPLAIN_FLAGS, "explain")?;
+            let sql = flags.sql()?;
+            run::run(Request {
+                connection: flags.required("--connection")?,
+                database: flags.take("--database"),
+                timeout: flags.timeout()?,
+                work: Work::Explain { sql },
+            })
+        }
         "query" => {
             let mut flags = Flags::parse(rest, QUERY_FLAGS, "query")?;
-            let sql = match (flags.take("--sql"), flags.take("--sql-file")) {
-                (Some(sql), None) => sql,
-                (None, Some(path)) => read_sql_file(&path)?,
-                (Some(_), Some(_)) | (None, None) => {
-                    return Err(CliError::argument(
-                        "pass exactly one of --sql and --sql-file",
-                    ));
-                }
-            };
+            let sql = flags.sql()?;
             let limit = match flags.take("--limit") {
                 None => DEFAULT_LIMIT,
                 Some(text) => text
@@ -215,6 +273,48 @@ const SCHEMA_FLAGS: &[Flag] = &[
     },
     Flag {
         long: "--table",
+        short: None,
+    },
+    Flag {
+        long: "--timeout",
+        short: None,
+    },
+];
+
+const PROFILE_FLAGS: &[Flag] = &[
+    Flag {
+        long: "--connection",
+        short: Some("-c"),
+    },
+    Flag {
+        long: "--table",
+        short: None,
+    },
+    Flag {
+        long: "--database",
+        short: None,
+    },
+    Flag {
+        long: "--timeout",
+        short: None,
+    },
+];
+
+const EXPLAIN_FLAGS: &[Flag] = &[
+    Flag {
+        long: "--connection",
+        short: Some("-c"),
+    },
+    Flag {
+        long: "--sql",
+        short: None,
+    },
+    Flag {
+        long: "--sql-file",
+        short: None,
+    },
+    Flag {
+        long: "--database",
         short: None,
     },
     Flag {
@@ -293,6 +393,17 @@ impl Flags {
         })
     }
 
+    /// The statement from `--sql` or `--sql-file`, exactly one of them.
+    fn sql(&mut self) -> Result<String, CliError> {
+        match (self.take("--sql"), self.take("--sql-file")) {
+            (Some(sql), None) => Ok(sql),
+            (None, Some(path)) => read_sql_file(&path),
+            (Some(_), Some(_)) | (None, None) => Err(CliError::argument(
+                "pass exactly one of --sql and --sql-file",
+            )),
+        }
+    }
+
     fn timeout(&mut self) -> Result<Duration, CliError> {
         match self.take("--timeout") {
             None => Ok(DEFAULT_TIMEOUT),
@@ -360,5 +471,17 @@ mod tests {
             dispatch(&strings(&["nope"])).unwrap_err().kind,
             ErrorKind::Argument
         );
+        let error = dispatch(&strings(&[
+            "explain",
+            "-c",
+            "no such connection",
+            "--sql",
+            "drop table orders",
+        ]))
+        .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NotReadOnly);
+        let error = dispatch(&strings(&["profile", "-c", "x"])).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Argument);
+        assert!(error.message.contains("--table"));
     }
 }

@@ -14,10 +14,11 @@ Use the real `querent-cli` binary. Never pretend a query ran, and never connect 
 1. Run `querent-cli --version`. If it is missing, say so and ask the user for the binary (`cargo build --release -p querent-cli` in a Querent checkout).
 2. `querent-cli connections` lists the saved connections: `name`, `driver`, `environment`, `agent_access`. Only `read_only` ones can be used. Do not ask for passwords or connection strings; the CLI reads the saved ones.
 3. `querent-cli schema -c NAME` lists tables and views with their columns, or only their names when there are many (`detail: "summary"`); then `--table SCHEMA.TABLE` gives one table whole. A connection with no database lists `databases`; pass `--database DB`. Do not guess column names or types.
-4. Preview a few rows: `querent-cli query -c NAME --sql "SELECT ..." --limit 20`. Use the dialect of the `driver` (`TOP` on SQL Server and Fabric, `LIMIT` elsewhere).
+4. Preview a few rows: `querent-cli query -c NAME --sql "SELECT ..." --limit 20`. Use the dialect of the `driver` (`TOP` on SQL Server and Fabric, `LIMIT` elsewhere). To learn what a table holds before writing filters, `querent-cli profile -c NAME --table SCHEMA.TABLE` gives each column's count, nulls, distinct values, range and quartiles, computed on the server.
 5. Write one statement that only reads. Compute totals and counts in SQL, not by adding up preview rows.
 6. Check the exit code before reading stdout. On success, read `truncated`: `true` means the server had more rows than `--limit`, so the rows are not the whole answer.
 7. Answer from the returned values, naming the connection, the SQL and any truncation. `--format md` gives a Markdown table for the user to read; parse JSON.
+8. When a query is slow or the user asks why, `querent-cli explain -c NAME --sql "SELECT ..."` returns the estimated plan without running it: look for scans of large tables and the steps with the largest `cost`.
 
 ## Errors
 

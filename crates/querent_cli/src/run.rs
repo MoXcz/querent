@@ -9,7 +9,8 @@ use serde_json::{Value as Json, json};
 use sql_config::{AgentAccess, SavedConnection, connections, secrets};
 use sql_db::entra::SignInPrompt;
 use sql_db::{
-    CancelHandle, CatalogObject, Connection, ConnectionConfig, DriverKind, ObjectKind, SchemaColumn,
+    CancelHandle, CatalogObject, Column, Connection, ConnectionConfig, DriverKind, ObjectKind,
+    PlanNode, ProfileSource, SchemaColumn,
 };
 
 use crate::error::{CliError, ErrorKind};
@@ -35,6 +36,14 @@ pub enum Work {
     },
     Schema {
         table: Option<String>,
+    },
+    /// Count, nulls, distinct, range and quartiles of each column, on the server.
+    Profile {
+        table: String,
+    },
+    /// The estimated plan of one reading statement.
+    Explain {
+        sql: String,
     },
 }
 
@@ -92,7 +101,7 @@ pub fn list_connections() -> Result<String, CliError> {
 }
 
 pub fn run(request: Request) -> Result<String, CliError> {
-    if let Work::Query { sql, .. } = &request.work
+    if let Work::Query { sql, .. } | Work::Explain { sql } = &request.work
         && !sql_text::read_only::is_read_only_query(sql)
     {
         return Err(CliError::new(
@@ -229,6 +238,34 @@ async fn run_on_server(
                 )
                 .await
             }
+            Work::Profile { table } => {
+                profile(
+                    &mut connection,
+                    &saved.name,
+                    driver,
+                    &database,
+                    &table,
+                    &cancel,
+                )
+                .await
+            }
+            Work::Explain { sql } => {
+                let started = Instant::now();
+                connection
+                    .explain(driver.dialect(), &sql, &cancel)
+                    .await
+                    .map_err(|error| CliError::from_query(&error))
+                    .map(|plan| {
+                        json!({
+                            "connection": saved.name,
+                            "database": database,
+                            "statements": plan.roots.iter().map(plan_json).collect::<Vec<_>>(),
+                            "total_cost": plan.total_cost(),
+                            "elapsed_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                        })
+                        .to_string()
+                    })
+            }
         };
         if let Err(error) = connection.close().await {
             tracing::debug!(%error, "closing the connection failed");
@@ -284,18 +321,14 @@ async fn schema(
     table: Option<&str>,
 ) -> Result<String, CliError> {
     let query_error = |error: sql_db::QueryError| CliError::from_query(&error);
-    let database = match (driver, database) {
-        (DriverKind::Sqlite, "") => "main".to_owned(),
-        (DriverKind::SqlServer | DriverKind::Fabric | DriverKind::Snowflake, "") => {
-            let databases = connection.list_databases().await.map_err(query_error)?;
-            return Ok(json!({
-                "connection": name,
-                "databases": databases,
-                "hint": "Pass --database NAME to list one database's tables",
-            })
-            .to_string());
-        }
-        (_, database) => database.to_owned(),
+    let Some(database) = catalog_database(driver, database) else {
+        let databases = connection.list_databases().await.map_err(query_error)?;
+        return Ok(json!({
+            "connection": name,
+            "databases": databases,
+            "hint": "Pass --database NAME to list one database's tables",
+        })
+        .to_string());
     };
     let objects = connection
         .list_objects(&database)
@@ -328,6 +361,111 @@ async fn schema(
         .await
         .map_err(query_error)?;
     Ok(catalog(name, &database, &objects, &columns).to_string())
+}
+
+/// The database a catalog command reads: SQLite's `main`, or the one asked for.
+fn catalog_database(driver: DriverKind, database: &str) -> Option<String> {
+    match (driver, database) {
+        (DriverKind::Sqlite, "") => Some("main".to_owned()),
+        (DriverKind::SqlServer | DriverKind::Fabric | DriverKind::Snowflake, "") => None,
+        (_, database) => Some(database.to_owned()),
+    }
+}
+
+/// `profile`: the table is looked up in the catalog first, so the generated
+/// SQL only ever names a table that exists.
+async fn profile(
+    connection: &mut Connection,
+    name: &str,
+    driver: DriverKind,
+    database: &str,
+    table: &str,
+    cancel: &CancelHandle,
+) -> Result<String, CliError> {
+    let query_error = |error: sql_db::QueryError| CliError::from_query(&error);
+    let Some(database) = catalog_database(driver, database) else {
+        return Err(CliError::argument("this connection has no database")
+            .with_hint("Pass --database DB; `querent-cli schema -c NAME` lists them"));
+    };
+    let objects = connection
+        .list_objects(&database)
+        .await
+        .map_err(query_error)?;
+    let object = find_object(&objects, table)?;
+    let columns: Vec<Column> = connection
+        .list_columns(&database, object)
+        .await
+        .map_err(query_error)?
+        .into_iter()
+        .map(|column| Column {
+            name: column.name,
+            type_name: column.type_name,
+        })
+        .collect();
+    let started = Instant::now();
+    let profile = connection
+        .profile(
+            driver.dialect(),
+            ProfileSource::Table(object),
+            &columns,
+            cancel,
+        )
+        .await
+        .map_err(query_error)?;
+    let columns: Vec<Json> = profile
+        .columns
+        .iter()
+        .map(|column| {
+            let mut entry = json!({
+                "name": column.name,
+                "type": column.type_name,
+                "count": column.count,
+                "nulls": column.nulls,
+            });
+            if let Some(distinct) = column.distinct {
+                entry["distinct"] = Json::from(distinct);
+            }
+            if let Some(min) = &column.min {
+                entry["min"] = sql_db::json_value(min);
+            }
+            if let Some(max) = &column.max {
+                entry["max"] = sql_db::json_value(max);
+            }
+            if let Some([p25, p50, p75]) = column.quartiles {
+                entry["quartiles"] = json!({ "p25": p25, "p50": p50, "p75": p75 });
+            }
+            entry
+        })
+        .collect();
+    Ok(json!({
+        "connection": name,
+        "database": database,
+        "table": { "schema": object.schema, "name": object.name, "kind": kind_name(object.kind) },
+        "rows": profile.rows,
+        "columns": columns,
+        "elapsed_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    })
+    .to_string())
+}
+
+fn plan_json(node: &PlanNode) -> Json {
+    let mut entry = json!({ "operator": node.operator });
+    if let Some(object) = &node.object {
+        entry["object"] = Json::from(object.as_str());
+    }
+    if let Some(detail) = &node.detail {
+        entry["detail"] = Json::from(detail.as_str());
+    }
+    if let Some(cost) = node.cost {
+        entry["cost"] = Json::from(cost);
+    }
+    if let Some(rows) = node.rows {
+        entry["rows"] = Json::from(rows);
+    }
+    if !node.children.is_empty() {
+        entry["children"] = node.children.iter().map(plan_json).collect();
+    }
+    entry
 }
 
 fn find_object<'a>(

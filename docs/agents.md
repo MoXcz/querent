@@ -34,9 +34,13 @@ querent-cli schema -c warehouse
 querent-cli schema -c warehouse --table sales.orders
 querent-cli query -c warehouse --sql "select top 10 * from sales.orders" --limit 20
 querent-cli query -c warehouse --sql-file report.sql --format md
+querent-cli profile -c warehouse --table sales.orders
+querent-cli explain -c warehouse --sql "select * from sales.orders where id = 7"
 ```
 
-`query` returns `columns` with their types, `rows`, `row_count`, `truncated` (the server had more rows than `--limit`, default 100) and `elapsed_ms`. `--timeout SECONDS` (default 60) and Ctrl+C cancel the query on the server. `--help` on each command lists its options and output.
+`query` returns `columns` with their types, `rows`, `row_count`, `truncated` (the server had more rows than `--limit`, default 100) and `elapsed_ms`. `--timeout SECONDS` (default 60) and Ctrl+C cancel the query on the server.
+
+`profile` looks the table up in the catalog, then computes on the server each column's `count`, `nulls`, `distinct`, `min`, `max` and, for numbers, `quartiles` (`p25`, `p50`, `p75`). `explain` checks the statement as `query` does and returns the estimated plan as a tree of `{operator, object, detail, cost, rows, children}`; nothing runs. SQLite and Snowflake estimate no cost or rows. `--help` on each command lists its options and output.
 
 ## Errors
 
