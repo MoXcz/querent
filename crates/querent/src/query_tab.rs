@@ -42,7 +42,7 @@ use crate::sql_language::{SqlCompletions, SqlHover, TabTarget};
 use crate::tokio_bridge;
 
 mod analysis;
-mod chart;
+pub(crate) mod chart;
 mod files;
 pub use files::{FileText, read_sql_file};
 mod language;
@@ -86,7 +86,11 @@ actions!(
         /// Run the selection or the statement under the cursor and show its actual plan.
         ExplainActual,
         /// Profile every column of the last query's result on the server.
-        ProfileOnServer
+        ProfileOnServer,
+        /// Open the tab's `-- %%` cells as a dashboard.
+        OpenAsNotebook,
+        /// Copy the last run's SQL and its chart as `.dash` blocks.
+        CopyAsDashboardPlot
     ]
 );
 
@@ -1322,6 +1326,38 @@ impl QueryTab {
         }
     }
 
+    /// The tab's `-- %%` cells as a dashboard on its connection.
+    fn open_as_notebook(
+        &mut self,
+        _: &OpenAsNotebook,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let fields = self.connection_fields(cx);
+        let Some(connection) = fields.connection else {
+            window.push_notification("Pick a connection for the notebook's queries first.", cx);
+            return;
+        };
+        let text = self.editor.read(cx).value().to_string();
+        if !sql_dash::notebook::is_notebook(&text) {
+            window.push_notification(
+                "Start each cell with a `-- %%` line, such as `-- %% bar x=day y=total`.",
+                cx,
+            );
+            return;
+        }
+        crate::dashboard::open(
+            crate::dashboard::DashSource::Notebook {
+                title: self.title(cx).trim_end_matches('*').to_owned(),
+                text,
+                connection: connection.to_string(),
+                database: fields.database,
+                file: self.file().map(std::path::Path::to_path_buf),
+            },
+            cx,
+        );
+    }
+
     /// SQLite opens one file and has no databases to pick.
     fn connection_is_file(&self, cx: &App) -> bool {
         self.connection_select
@@ -1552,6 +1588,8 @@ impl Render for QueryTab {
             .on_action(cx.listener(|this, _: &ExplainActual, window, cx| {
                 this.explain(PlanMode::Actual, window, cx);
             }))
+            .on_action(cx.listener(Self::open_as_notebook))
+            .on_action(cx.listener(Self::copy_as_dashboard_plot))
             .on_action(cx.listener(|this, _: &ProfileOnServer, window, cx| {
                 this.profile_on_server(window, cx);
             }))

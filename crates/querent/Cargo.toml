@@ -27,6 +27,7 @@ lsp-types.workspace = true
 sql_lsp.workspace = true
 sql_dbt.workspace = true
 sql_iceberg.workspace = true
+sql_dash.workspace = true
 reqwest.workspace = true
 semver.workspace = true
 minisign-verify.workspace = true

@@ -1,0 +1,116 @@
+// Orders over two weeks: open it with `querent docs/examples/orders.dash`, or check it with
+// `querent-cli check docs/examples/orders.dash`. It expects a saved connection
+// named "warehouse" with `orders (id, customer_id, amount, channel, day)` and
+// `customers (id, name)`.
+dashboard {
+  title = "Orders"
+  connection = "warehouse"
+  row_limit = 5000
+}
+
+query "totals" {
+  sql = <<SQL
+    select sum(amount) as revenue, count(*) as orders,
+           count(distinct customer_id) as customers
+    from orders
+    where $channel
+  SQL
+}
+
+query "by_channel" {
+  sql = <<SQL
+    select channel, sum(amount) as revenue
+    from orders
+    group by channel
+    order by revenue desc
+  SQL
+}
+
+query "daily" {
+  sql = <<SQL
+    select day, channel, count(*) as orders
+    from orders
+    where $channel
+    group by day, channel
+    order by day
+  SQL
+}
+
+query "recent" {
+  sql = <<SQL
+    select o.id, c.name, o.channel, o.amount
+    from orders o join customers c on c.id = o.customer_id
+    where $channel
+    order by o.id desc
+    limit 20
+  SQL
+}
+
+plot "intro" {
+  type = "text"
+  title = "About"
+  text = "Click a channel's bar to narrow the cards, the daily orders and the table."
+}
+
+plot "revenue" {
+  type = "card"
+  query = query.totals
+  value = revenue
+  title = "Revenue"
+  format = "currency"
+  tone = "accent"
+}
+
+plot "orders" {
+  type = "card"
+  query = query.totals
+  value = orders
+  title = "Orders"
+  format = "integer"
+  note = "in two weeks"
+}
+
+plot "customers" {
+  type = "card"
+  query = query.totals
+  value = customers
+  title = "Customers"
+  tone = "success"
+}
+
+plot "channels" {
+  type = "bar"
+  query = query.by_channel
+  x = channel
+  y = revenue
+  title = "Revenue by channel"
+}
+
+plot "per_day" {
+  type = "stacked_bar"
+  query = query.daily
+  x = day
+  y = orders
+  series = channel
+  title = "Orders per day"
+}
+
+plot "heat" {
+  type = "heatmap"
+  query = query.daily
+  x = day
+  y = orders
+  series = channel
+  title = "Orders by day and channel"
+  width = 12
+}
+
+plot "latest" {
+  type = "table"
+  query = query.recent
+  title = "Latest orders"
+}
+
+filter "channel" {
+  plot = plot.channels
+}

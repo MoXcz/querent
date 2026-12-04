@@ -2,21 +2,22 @@
 
 use std::sync::Arc;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::chart::PieChart;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, Hsla, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Task, WeakEntity, div, px,
+    AnyElement, App, ClipboardItem, Context, FontWeight, Hsla, IntoElement, ParentElement as _,
+    SharedString, Styled as _, Task, WeakEntity, Window, div, px,
 };
 use sql_db::ResultSet;
 
-use super::{QueryTab, ResultView};
+use super::{CopyAsDashboardPlot, QueryTab, ResultView};
 use crate::chart_data::{
     self, Aggregate, ChartData, ChartKind, ChartSpec, ColumnRole, Encoding, Measure, Slice,
 };
-use crate::chart_plot::{SeriesPlot, full_value, series_color};
+use crate::chart_plot::{PickHandler, SeriesPlot, full_value, series_color};
 
 /// Columns a menu lists; more would not fit a screen.
 const MAX_LISTED_COLUMNS: usize = 200;
@@ -121,7 +122,7 @@ impl QueryTab {
         let body = match &self.chart.chart {
             None => message("Drawing…", cx),
             Some(Err(reason)) => message(reason, cx),
-            Some(Ok(data)) => render_data(data, cx),
+            Some(Ok(data)) => render_data(data, None, cx),
         };
         v_flex()
             .size_full()
@@ -198,6 +199,92 @@ impl QueryTab {
             &tab,
             picks.split_choices(),
         ))
+        .child(div().flex_1())
+        .child(
+            Button::new("copy-dashboard-plot")
+                .ghost()
+                .compact()
+                .xsmall()
+                .label("Copy as dashboard plot")
+                .tooltip("A query and a plot block for a .dash file, drawing this chart")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.copy_as_dashboard_plot(&CopyAsDashboardPlot, window, cx);
+                })),
+        )
+    }
+
+    /// The last run's SQL and this chart as `.dash` blocks, on the clipboard.
+    pub(super) fn copy_as_dashboard_plot(
+        &mut self,
+        _: &CopyAsDashboardPlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let snippet = self.dashboard_snippet();
+        let message = match snippet {
+            Ok(snippet) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(snippet));
+                "Copied a query and a plot block to paste into a .dash file."
+            }
+            Err(reason) => reason,
+        };
+        window.push_notification(message, cx);
+    }
+
+    fn dashboard_snippet(&self) -> Result<String, &'static str> {
+        let run = self.last_run.as_ref().ok_or("Run a query first.")?;
+        let result = self.shown_result.as_ref().ok_or("Run a query first.")?;
+        let Some(Ok(data)) = &self.chart.chart else {
+            return Err("Draw a chart first.");
+        };
+        let encoding = self
+            .chart
+            .spec
+            .encoding
+            .or_else(|| chart_data::starting_encoding(result))
+            .ok_or("The chart has no columns.")?;
+        let name = |column: usize| result.columns.get(column).map(|column| column.name.clone());
+        let (y, aggregate) = match encoding.measure {
+            Measure::Rows => (None, sql_dash::Aggregate::Sum),
+            Measure::Column { column, aggregate } => (
+                name(column),
+                match aggregate {
+                    Aggregate::Sum => sql_dash::Aggregate::Sum,
+                    Aggregate::Average => sql_dash::Aggregate::Average,
+                    Aggregate::Count => sql_dash::Aggregate::Count,
+                    Aggregate::Min => sql_dash::Aggregate::Min,
+                    Aggregate::Max => sql_dash::Aggregate::Max,
+                },
+            ),
+        };
+        let kind = match data.kind {
+            ChartKind::Auto | ChartKind::Bar => sql_dash::PanelKind::Bar,
+            ChartKind::StackedBar => sql_dash::PanelKind::StackedBar,
+            ChartKind::Line => sql_dash::PanelKind::Line,
+            ChartKind::Area => sql_dash::PanelKind::Area,
+            ChartKind::Scatter => sql_dash::PanelKind::Scatter,
+            ChartKind::Pie => sql_dash::PanelKind::Pie,
+            ChartKind::Histogram => sql_dash::PanelKind::Histogram,
+            ChartKind::Heatmap => sql_dash::PanelKind::Heatmap,
+        };
+        let panel = sql_dash::Panel {
+            name: "result".to_owned(),
+            kind,
+            title: Some(data.title.clone()),
+            query: None,
+            x: name(encoding.x),
+            y,
+            series: encoding.split.and_then(name),
+            aggregate,
+            value: None,
+            note: None,
+            text: None,
+            format: sql_dash::Format::Plain,
+            tone: sql_dash::Tone::Neutral,
+            width: 6,
+            line: 0,
+        };
+        Ok(sql_dash::plot_snippet("result", &run.sql, &panel))
     }
 }
 
@@ -402,7 +489,12 @@ fn spec_menu(
         })
 }
 
-fn render_data(data: &Arc<ChartData>, cx: &App) -> AnyElement {
+/// The chart with its title, notes and key; `on_pick` hears clicks on its points.
+pub(crate) fn render_data(
+    data: &Arc<ChartData>,
+    on_pick: Option<PickHandler>,
+    cx: &App,
+) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let (plot, legend) = if data.kind == ChartKind::Pie {
         (render_pie(data, cx), pie_legend(&data.slices, cx))
@@ -417,7 +509,9 @@ fn render_data(data: &Arc<ChartData>, cx: &App) -> AnyElement {
         } else {
             Vec::new()
         };
-        let plot = SeriesPlot::new("result-chart", data.clone()).into_any_element();
+        let plot = SeriesPlot::new("result-chart", data.clone())
+            .on_pick(on_pick)
+            .into_any_element();
         (plot, legend)
     };
     v_flex()

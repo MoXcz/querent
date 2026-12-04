@@ -9,6 +9,8 @@ mod command_palette;
 mod connection_form;
 mod connections;
 mod crash;
+mod dash_html;
+mod dashboard;
 mod database_picker;
 mod dbt_explorer;
 mod file_explorer;
@@ -283,17 +285,18 @@ fn sidebar_bindings() -> Vec<KeyBinding> {
         .collect()
 }
 
-fn open_main_window(cx: &mut App) {
+/// A window of `width` by `height`, centered, with Querent's title bar where it draws one.
+pub(crate) fn window_options(width: f32, height: f32, cx: &App) -> WindowOptions {
     // macOS keeps its native title bar; elsewhere Querent draws its own.
     let base = if cfg!(target_os = "macos") {
         WindowOptions::default()
     } else {
         TitleBar::window_options()
     };
-    let options = WindowOptions {
+    WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(1200.), px(800.)),
+            size(px(width), px(height)),
             cx,
         ))),
         window_decorations: Some(workspace::window_decorations(cx)),
@@ -301,14 +304,39 @@ fn open_main_window(cx: &mut App) {
         app_id: Some("querent".to_owned()),
         icon: window_icon(),
         ..base
-    };
+    }
+}
+
+fn open_main_window(cx: &mut App) {
+    let options = window_options(1200., 800., cx);
     let opened = gpui_kit::open_window(options, cx, |window, cx| {
         window.set_window_title("Querent");
         cx.new(|cx| Workspace::new(window, cx))
     });
-    if let Err(error) = opened {
-        tracing::error!(%error, "failed to open window");
-        cx.quit();
+    let (handle, workspace) = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            tracing::error!(%error, "failed to open window");
+            cx.quit();
+            return;
+        }
+    };
+    // `querent report.sql orders.dash` opens those files too.
+    let current = std::env::current_dir().unwrap_or_default();
+    let paths: Vec<std::path::PathBuf> = std::env::args_os()
+        .skip(1)
+        // A launcher may pass flags of its own, such as macOS's `-psn_...`.
+        .filter(|argument| !argument.to_string_lossy().starts_with('-'))
+        .map(|argument| current.join(argument))
+        .collect();
+    if paths.is_empty() {
+        return;
+    }
+    let shown = handle.update(cx, |_, window, cx| {
+        workspace.update(cx, |_, cx| Workspace::open_command_line(paths, window, cx));
+    });
+    if let Err(error) = shown {
+        tracing::warn!(%error, "could not open the files named on the command line");
     }
 }
 

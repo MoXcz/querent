@@ -13,8 +13,9 @@ use gpui_kit::{
 };
 
 use crate::query_tab::{
-    CancelQuery, ExplainActual, ExplainQuery, ExportCsv, ExportJson, FormatSql, ProfileOnServer,
-    RefreshSchema, RunAll, RunQuery, SaveFile, SaveFileAs, SignOut, ToggleVimMode,
+    CancelQuery, CopyAsDashboardPlot, ExplainActual, ExplainQuery, ExportCsv, ExportJson,
+    FormatSql, OpenAsNotebook, ProfileOnServer, RefreshSchema, RunAll, RunQuery, SaveFile,
+    SaveFileAs, SignOut, ToggleVimMode,
 };
 use crate::release_notes::ShowReleaseNotes;
 use crate::settings::{self, InterfaceSize};
@@ -103,6 +104,18 @@ fn query_commands() -> Vec<PaletteCommand> {
             ExportJson,
         ),
         command("Query", "Format SQL", &["pretty", "indent"], FormatSql),
+        command(
+            "Query",
+            "Open as notebook",
+            &["dashboard", "cells", "%%", "report"],
+            OpenAsNotebook,
+        ),
+        command(
+            "Query",
+            "Copy chart as dashboard plot",
+            &["dash", "dashboard", "snippet"],
+            CopyAsDashboardPlot,
+        ),
     ]
 }
 

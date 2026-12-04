@@ -731,6 +731,11 @@ impl Workspace {
         });
     }
 
+    /// Files and folders named when Querent was started.
+    pub fn open_command_line(paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        Self::open_paths(paths, FileOpening::default(), window, cx);
+    }
+
     /// Reads each file off the UI thread and shows it in a tab; a folder opens in the file tree.
     fn open_paths(
         paths: Vec<PathBuf>,
@@ -738,6 +743,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (dashboards, paths): (Vec<PathBuf>, Vec<PathBuf>) =
+            paths.into_iter().partition(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("dash"))
+            });
+        for path in dashboards {
+            crate::dashboard::open(crate::dashboard::DashSource::File(path), cx);
+        }
         // Detached: a second drop must not stop the files of the first.
         cx.spawn_in(window, async move |this, cx| {
             for path in paths {
@@ -1738,7 +1751,7 @@ fn close_question(title: &str, modified: bool, open_transaction: bool) -> Option
 }
 
 /// macOS keeps its native title bar.
-const DRAWS_TITLE_BAR: bool = !cfg!(target_os = "macos");
+pub(crate) const DRAWS_TITLE_BAR: bool = !cfg!(target_os = "macos");
 
 /// Linux only: Querent's own frame and title bar, or the window manager's.
 pub fn window_decorations(cx: &App) -> WindowDecorations {

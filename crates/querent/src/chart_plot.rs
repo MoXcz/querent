@@ -10,6 +10,7 @@
     reason = "pixel positions and tick counts are small"
 )]
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
@@ -18,8 +19,9 @@ use gpui_kit::component::plot::shape::Line;
 use gpui_kit::component::plot::tooltip::{CrossLine, Dot, Tooltip, TooltipState};
 use gpui_kit::component::plot::{Curve, PathCaches, Plot, PlotElement, PlotLabel};
 use gpui_kit::{
-    AnyElement, App, Bounds, Corners, ElementId, Hsla, IntoElement, PathBuilder, Pixels, Point,
-    SharedString, TextAlign, Window, fill, point, px, rgb, size,
+    AnyElement, App, Bounds, Corners, DispatchPhase, ElementId, Hsla, IntoElement, MouseButton,
+    MouseDownEvent, PathBuilder, Pixels, Point, SharedString, TextAlign, Window, fill, point, px,
+    rgb, size,
 };
 
 use crate::cell_stats::{group_digits, rounded};
@@ -31,7 +33,7 @@ const LIGHT: [u32; 8] = [
     0x2a_78d6, 0xeb_6834, 0x1b_af7a, 0xed_a100, 0xe8_7ba4, 0x00_8300, 0x62_50d6, 0xe3_4948,
 ];
 /// The same hues for a dark surface, softened to sit with Solitude's.
-const DARK: [u32; 8] = [
+pub const DARK: [u32; 8] = [
     0x5b_94cf, 0xd9_743f, 0x35_a37d, 0xc9_8f2e, 0xd0_628f, 0x5f_9440, 0x8f_86dd, 0xd0_5a5a,
 ];
 
@@ -70,9 +72,13 @@ const HOVER_DISTANCE: f32 = 24.;
 const MAX_ROW_LABEL: usize = 24;
 const CELL_GAP: f32 = 1.;
 
+/// Called with the X label of the point a click lands on.
+pub type PickHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
+
 pub struct SeriesPlot {
     id: ElementId,
     data: Arc<ChartData>,
+    on_pick: Option<PickHandler>,
 }
 
 impl SeriesPlot {
@@ -80,7 +86,42 @@ impl SeriesPlot {
         Self {
             id: id.into(),
             data,
+            on_pick: None,
         }
+    }
+
+    #[must_use]
+    pub fn on_pick(mut self, on_pick: Option<PickHandler>) -> Self {
+        self.on_pick = on_pick;
+        self
+    }
+
+    /// A left click picks the point under it, as the tooltip would show it.
+    fn listen_for_picks(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let Some(on_pick) = self.on_pick.clone() else {
+            return;
+        };
+        let plot = Self::new(self.id.clone(), self.data.clone());
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble
+                || event.button != MouseButton::Left
+                || !bounds.contains(&event.position)
+            {
+                return;
+            }
+            let frame = plot.frame(bounds);
+            let at = point(
+                event.position.x - bounds.origin.x,
+                event.position.y - bounds.origin.y,
+            );
+            let picked = plot
+                .hovered(&frame, at)
+                .and_then(|(index, _)| plot.data.points.get(index))
+                .map(|point| point.label.clone());
+            if let Some(label) = picked {
+                on_pick(label, window, cx);
+            }
+        });
     }
 
     fn frame(&self, bounds: Bounds<Pixels>) -> Frame {
@@ -750,6 +791,7 @@ fn paint_area(
 impl Plot for SeriesPlot {
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let frame = self.frame(bounds);
+        self.listen_for_picks(bounds, window);
         self.paint_axes(&frame, bounds, window, cx);
         match self.data.kind {
             ChartKind::Bar => self.paint_bars(&frame, bounds, window, cx),
