@@ -658,7 +658,14 @@ fn profile_table(profile: &Profile, cx: &App) -> impl IntoElement {
         let value = |value: &Option<Value>| {
             value.as_ref().map_or_else(
                 || (SharedString::from("–"), true),
-                |value| (shortened(value), false),
+                |value| {
+                    let shown = if value.is_numeric() {
+                        group_digits(&value.to_string()).into()
+                    } else {
+                        shortened(value)
+                    };
+                    (shown, false)
+                },
             )
         };
         let quartile = |index: usize| {
