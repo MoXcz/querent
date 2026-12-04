@@ -2,6 +2,21 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
+## 0.9.0
+
+### Profiles
+
+- A **Profile** tab above the results describes every column at once: count, nulls, distinct values, minimum, quartiles and maximum of the loaded rows.
+- **Profile on server** computes the same over every row the server has, by running the query again inside aggregates; Cancel stops it on the server. It is also under a selected column's statistics.
+
+### Plans
+
+- **Explain** in the toolbar shows the estimated plan of the statement under the cursor in a **Plan** tab, without running it: each step with its table, condition, estimated rows and a bar for its share of the cost. SQL Server and Fabric, PostgreSQL, SQLite and Snowflake are supported.
+
+### Agents
+
+- `querent-cli profile -c NAME --table TABLE` profiles a table on the server, and `querent-cli explain -c NAME --sql ...` returns the estimated plan of one reading statement.
+
 ## 0.8.2
 
 - **Install querent-cli** in the command palette, or Install under Settings > Updates, downloads `querent-cli` for this version, checks its signature, and puts it in `~/.local/bin` on Linux or `%LOCALAPPDATA%\Programs\Querent` on Windows. Each Querent update replaces it too.
