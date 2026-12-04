@@ -8090,6 +8090,7 @@ dependencies = [
  "native-tls",
  "postgres-native-tls",
  "reqwest 0.13.5",
+ "roxmltree 0.21.2",
  "rusqlite",
  "serde",
  "serde_json",

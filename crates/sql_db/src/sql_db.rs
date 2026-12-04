@@ -6,7 +6,9 @@ mod connection_settings;
 mod connection_string;
 mod csv_export;
 pub mod entra;
+mod plan;
 mod postgres;
+mod profile;
 mod snowflake;
 mod sqlite;
 mod tds;
@@ -23,7 +25,14 @@ pub use connection::{Connection, ConnectionConfig};
 pub use connection_settings::{AuthMethod, ConnectionSettings, DriverKind};
 pub use connection_string::{ConnectionStringError, parse_connection_string};
 pub use csv_export::{Headers, cells_as_tsv, json_value, rows_as_tsv, write_csv, write_json};
+pub use plan::{
+    Plan, PlanError, PlanNode, parse_postgres_json, parse_showplan_xml, parse_snowflake_json,
+    parse_sqlite_rows,
+};
 pub use postgres::{PgConfig, PgConnection};
+pub use profile::{
+    ColumnProfile, Profile, ProfileQuery, ProfileSource, Shape, profile_queries, read_profile,
+};
 pub use snowflake::{SnowflakeConfig, SnowflakeConnection};
 pub use sqlite::{SqliteConfig, SqliteConnection};
 pub use tds::{Authentication, Encryption, TdsConfig, TdsConnection};
