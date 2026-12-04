@@ -60,6 +60,7 @@ jobs:
           name="querent-$GITHUB_REF_NAME-${{ matrix.target }}"
           mkdir "$name"
           cp target/release/querent README.md LICENSE NOTICE.md "$name/"
+          cp crates/querent/assets/icon/querent.svg crates/querent/assets/icon/querent-256.png "$name/"
           tar -czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           cli="querent-cli-$GITHUB_REF_NAME-${{ matrix.target }}"

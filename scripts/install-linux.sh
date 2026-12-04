@@ -7,10 +7,13 @@
 # the key below (the same key the app checks its own updates against).
 set -euo pipefail
 
+script_path=$(realpath "$0")
+
 repo="MoXcz/querent"
 public_key="RWRfKVM3V2IJxWQ1OD8aCHLILKpHwB4YeVzHwVhW+7AOD1EKQyDBBg3A"
 bin_dir="${XDG_BIN_HOME:-$HOME/.local/bin}"
 apps_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+icons_dir="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor"
 
 fail() {
     echo "install-linux.sh: $*" >&2
@@ -58,6 +61,18 @@ staged=$(mktemp "$bin_dir/.querent.XXXXXX")
 install -m 755 "$binary" "$staged"
 mv -f "$staged" "$bin_dir/querent"
 
+# Releases before 0.9.2 have no icon; the repo this script sits in does.
+icon_source="querent-$tag-x86_64-linux"
+[ -f "$icon_source/querent.svg" ] || icon_source="$(dirname "$script_path")/../crates/querent/assets/icon"
+if [ -f "$icon_source/querent.svg" ]; then
+    mkdir -p "$icons_dir/scalable/apps" "$icons_dir/256x256/apps"
+    install -m 644 "$icon_source/querent.svg" "$icons_dir/scalable/apps/querent.svg"
+    install -m 644 "$icon_source/querent-256.png" "$icons_dir/256x256/apps/querent.png"
+    if command -v gtk-update-icon-cache > /dev/null; then
+        gtk-update-icon-cache -q -t "$icons_dir" || true
+    fi
+fi
+
 cat > "$apps_dir/querent.desktop" << EOF
 [Desktop Entry]
 Type=Application
@@ -65,7 +80,8 @@ Name=Querent
 GenericName=SQL Editor
 Comment=SQL editor for SQL Server, Fabric, PostgreSQL, SQLite and Snowflake
 Exec="$bin_dir/querent"
-Icon=libreoffice-oasis-database
+Icon=querent
+StartupWMClass=querent
 Terminal=false
 Categories=Development;Database;
 Keywords=sql;database;query;postgres;sqlite;

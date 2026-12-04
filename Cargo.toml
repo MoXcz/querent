@@ -59,6 +59,9 @@ regex = "1.13"
 trash = "5"
 iceberg = "0.11"
 roxmltree = "0.21"
+# Same major version as gpui uses, so the window icon is its RgbaImage.
+image = { version = "0.25", default-features = false, features = ["png"] }
+winresource = "0.1"
 iceberg-catalog-rest = "0.11"
 # The same major version as the iceberg crate uses, so its record batches are these types.
 arrow-array = "58"

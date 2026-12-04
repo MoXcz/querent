@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Querent: a database cylinder whose tail makes it a Q. Solitude colors. -->
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="#191919"/>
+  <g fill="none" stroke="#6991b7" stroke-width="16" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="118" cy="78" rx="62" ry="22"/>
+    <path d="M56 78 v92 a62 22 0 0 0 124 0 v-92"/>
+    <path d="M56 124 a62 22 0 0 0 124 0"/>
+  </g>
+  <path d="M140 158 L198 212" stroke="#e5e5e5" stroke-width="22" stroke-linecap="round"/>
+</svg>

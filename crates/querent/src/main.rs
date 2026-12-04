@@ -297,6 +297,9 @@ fn open_main_window(cx: &mut App) {
             cx,
         ))),
         window_decorations: Some(workspace::window_decorations(cx)),
+        // Wayland finds the icon through the desktop entry with this name.
+        app_id: Some("querent".to_owned()),
+        icon: window_icon(),
         ..base
     };
     let opened = gpui_kit::open_window(options, cx, |window, cx| {
@@ -309,9 +312,29 @@ fn open_main_window(cx: &mut App) {
     }
 }
 
+/// The window icon X11 shows; Wayland and Windows take theirs elsewhere.
+fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    let decoded = image::load_from_memory_with_format(
+        include_bytes!("../assets/icon/querent-256.png"),
+        image::ImageFormat::Png,
+    );
+    match decoded {
+        Ok(icon) => Some(std::sync::Arc::new(icon.into_rgba8())),
+        Err(error) => {
+            tracing::warn!(%error, "could not read the window icon");
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_icon_decodes() {
+        assert_eq!(window_icon().unwrap().dimensions(), (256, 256));
+    }
 
     /// gpui panics on a keystroke it cannot parse, which would stop the app at startup.
     #[test]

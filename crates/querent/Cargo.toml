@@ -37,6 +37,10 @@ zip.workspace = true
 ignore.workspace = true
 regex.workspace = true
 trash.workspace = true
+image.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
 
 [lints]
 workspace = true

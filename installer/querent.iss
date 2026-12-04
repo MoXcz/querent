@@ -33,6 +33,7 @@ OutputBaseFilename={#OutputName}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\crates\querent\assets\icon\querent.ico
 UninstallDisplayIcon={app}\querent.exe
 ; A running copy would keep the old files; ask to close it first.
 CloseApplications=yes
