@@ -14,6 +14,7 @@ use tracing_subscriber::EnvFilter;
 use crate::error::{CliError, ErrorKind};
 use crate::output::Format;
 use crate::run::{Request, Work};
+use sql_db::PlanMode;
 
 const HELP: &str = "\
 querent-cli: Querent's saved connections for agents, read-only
@@ -23,7 +24,7 @@ Usage:
   querent-cli schema -c NAME [OPTIONS]       Tables, views and their columns
   querent-cli query -c NAME --sql SQL [...]  Run one reading statement
   querent-cli profile -c NAME --table TABLE  Each column's counts, range and quartiles
-  querent-cli explain -c NAME --sql SQL      The estimated plan of one reading statement
+  querent-cli explain -c NAME --sql SQL      A plan (--plan estimated|actual) of one reading statement
   querent-cli --version
 
 Run `querent-cli <command> --help` for its options. Output is one JSON
@@ -109,20 +110,24 @@ aggregate (distinct of xml or json, min of bit or uuid) or every value is NULL.
 const EXPLAIN_HELP: &str = "\
 Usage: querent-cli explain -c NAME (--sql SQL | --sql-file FILE) [OPTIONS]
 
-The estimated plan of one statement that only reads, checked as query
-checks it; the statement does not run. SQL Server and Fabric send
+The plan of one statement that only reads, checked as query checks it.
+The estimated plan does not run the statement: SQL Server and Fabric send
 SHOWPLAN_XML, PostgreSQL EXPLAIN (FORMAT JSON), SQLite EXPLAIN QUERY PLAN,
-Snowflake EXPLAIN USING JSON.
+Snowflake EXPLAIN USING JSON. --plan actual runs it, so it takes only functions the
+check knows, and reports the rows and time of each step (SQL Server and Fabric: STATISTICS XML; PostgreSQL:
+EXPLAIN ANALYZE); SQLite and Snowflake have none.
 
 Options:
   -c, --connection NAME  A saved connection with agent access
   --sql SQL              The statement
   --sql-file FILE        UTF-8 file holding it; - reads stdin
+  --plan PLAN            estimated (default) or actual
   --database DB          Instead of the connection's own database
   --timeout SECONDS      Cancel on the server after this long, default 60
 
-Output: {connection, database, statements: [node], total_cost, elapsed_ms};
-node is {operator, object?, detail?, cost?, rows?, children?}. cost is the
+Output: {connection, database, plan, statements: [node], total_cost,
+elapsed_ms}; node is {operator, object?, detail?, cost?, rows?,
+actual_rows?, actual_ms?, children?}. cost is the
 estimated cost of the step and all under it, in the server's own units;
 SQLite and Snowflake estimate no cost or rows (total_cost is null).
 ";
@@ -211,11 +216,19 @@ fn dispatch(arguments: &[String]) -> Result<String, CliError> {
         "explain" => {
             let mut flags = Flags::parse(rest, EXPLAIN_FLAGS, "explain")?;
             let sql = flags.sql()?;
+            let mode = match flags.take("--plan").as_deref() {
+                None | Some("estimated") => PlanMode::Estimated,
+                Some("actual") => PlanMode::Actual,
+                Some(other) => {
+                    return Err(CliError::argument(format!("unknown plan {other:?}"))
+                        .with_hint("Use --plan estimated or --plan actual"));
+                }
+            };
             run::run(Request {
                 connection: flags.required("--connection")?,
                 database: flags.take("--database"),
                 timeout: flags.timeout()?,
-                work: Work::Explain { sql },
+                work: Work::Explain { sql, mode },
             })
         }
         "query" => {
@@ -304,6 +317,10 @@ const EXPLAIN_FLAGS: &[Flag] = &[
     Flag {
         long: "--connection",
         short: Some("-c"),
+    },
+    Flag {
+        long: "--plan",
+        short: None,
     },
     Flag {
         long: "--sql",
@@ -428,6 +445,35 @@ mod tests {
             .iter()
             .map(|argument| (*argument).to_owned())
             .collect()
+    }
+
+    #[test]
+    fn explain_takes_a_known_plan_and_refuses_writes_first() {
+        let error = dispatch(&strings(&[
+            "explain", "-c", "x", "--sql", "select 1", "--plan", "nonsense",
+        ]))
+        .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Argument);
+        let error = dispatch(&strings(&[
+            "explain",
+            "-c",
+            "x",
+            "--plan",
+            "actual",
+            "--sql",
+            "delete from t",
+        ]))
+        .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NotReadOnly);
+        let error = dispatch(&strings(&[
+            "query",
+            "-c",
+            "x",
+            "--sql",
+            "select pg_terminate_backend(1)",
+        ]))
+        .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NotReadOnly);
     }
 
     #[test]

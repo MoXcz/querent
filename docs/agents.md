@@ -24,7 +24,7 @@ Edit the connection in Querent and tick **Agents**. Until then `schema` and `que
 | SQLite | the statement check, and the file is opened read-only |
 | SQL Server, Fabric, Snowflake | the statement check only; save the connection with a login that has no write rights |
 
-The statement check accepts one `SELECT`, `WITH … SELECT`, `VALUES` or `TABLE` statement and refuses a call to a function it does not know, so some reads are refused too.
+The statement check accepts one `SELECT`, `WITH … SELECT`, `VALUES` or `TABLE` statement. On SQL Server, Fabric and Snowflake it also refuses a call to a function it does not know, since the server would not stop that function from writing, so some reads are refused there too. On PostgreSQL and SQLite the server refuses writes itself, so any function may be called, except a list that acts outside the transaction (`pg_terminate_backend`, `dblink_exec`, `set_config`, advisory locks and the like). The list is best-effort: save the connection with a login that has no rights to such functions. `--plan actual` runs the statement, so it always takes only known functions.
 
 ## Commands
 
@@ -40,7 +40,7 @@ querent-cli explain -c warehouse --sql "select * from sales.orders where id = 7"
 
 `query` returns `columns` with their types, `rows`, `row_count`, `truncated` (the server had more rows than `--limit`, default 100) and `elapsed_ms`. `--timeout SECONDS` (default 60) and Ctrl+C cancel the query on the server.
 
-`profile` looks the table up in the catalog, then computes on the server each column's `count`, `nulls`, `distinct`, `min`, `max` and, for numbers, `quartiles` (`p25`, `p50`, `p75`). `explain` checks the statement as `query` does and returns the estimated plan as a tree of `{operator, object, detail, cost, rows, children}`; nothing runs. SQLite and Snowflake estimate no cost or rows. `--help` on each command lists its options and output.
+`profile` looks the table up in the catalog, then computes on the server each column's `count`, `nulls`, `distinct`, `min`, `max` and, for numbers, `quartiles` (`p25`, `p50`, `p75`). `explain` checks the statement as `query` does and returns the plan as a tree of `{operator, object, detail, cost, rows, children}`; with the default estimated plan nothing runs. SQLite and Snowflake estimate no cost or rows. `--plan actual` runs the statement and adds `actual_rows` and `actual_ms` to each step, on SQL Server, Fabric and PostgreSQL. `--help` on each command lists its options and output.
 
 ## Errors
 

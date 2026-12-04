@@ -18,7 +18,7 @@ Use the real `querent-cli` binary. Never pretend a query ran, and never connect 
 5. Write one statement that only reads. Compute totals and counts in SQL, not by adding up preview rows.
 6. Check the exit code before reading stdout. On success, read `truncated`: `true` means the server had more rows than `--limit`, so the rows are not the whole answer.
 7. Answer from the returned values, naming the connection, the SQL and any truncation. `--format md` gives a Markdown table for the user to read; parse JSON.
-8. When a query is slow or the user asks why, `querent-cli explain -c NAME --sql "SELECT ..."` returns the estimated plan without running it: look for scans of large tables and the steps with the largest `cost`.
+8. When a query is slow or the user asks why, `querent-cli explain -c NAME --sql "SELECT ..."` returns the estimated plan without running it: look for scans of large tables and the steps with the largest `cost`. `--plan actual` runs it and reports `actual_rows` and `actual_ms` per step (SQL Server, Fabric, PostgreSQL); ask the user first when the query is heavy.
 
 ## Errors
 
@@ -26,7 +26,7 @@ An error is JSON on stderr, `{"error": {"kind", "message", "hint"}}`. Act on `hi
 
 - Exit 2 (`argument`, `unknown_connection`, `unknown_table`): fix the call; the hint lists the saved names or the command that lists tables.
 - Exit 3 `agent_access_off`: the user has not allowed agents on that connection. Tell them; do not try another connection that reaches the same data without asking.
-- Exit 3 `not_read_only`: only one `SELECT`, `WITH … SELECT`, `VALUES` or `TABLE` statement runs, and a call to a function the check does not know is refused. Rewrite without it, or tell the user what you needed.
+- Exit 3 `not_read_only`: only one `SELECT`, `WITH … SELECT`, `VALUES` or `TABLE` statement runs; on SQL Server, Fabric and Snowflake a call to a function the check does not know is refused too. Rewrite without it, or tell the user what you needed.
 - Exit 1 `sql`: read the message, check the schema, fix the SQL. `auth` or `connect`: tell the user; they sign in or fix the connection in Querent.
 - Exit 4 `timeout`: the query was cancelled on the server. Narrow it (filters, aggregates, smaller ranges). Ask before raising `--timeout` well past 60.
 

@@ -10,8 +10,9 @@ use sql_config::{AgentAccess, SavedConnection, connections, secrets};
 use sql_db::entra::SignInPrompt;
 use sql_db::{
     CancelHandle, CatalogObject, Column, Connection, ConnectionConfig, DriverKind, ObjectKind,
-    PlanNode, ProfileSource, SchemaColumn,
+    PlanMode, PlanNode, ProfileSource, SchemaColumn,
 };
+use sql_text::read_only::Calls;
 
 use crate::error::{CliError, ErrorKind};
 use crate::output::{Answer, Format};
@@ -41,9 +42,10 @@ pub enum Work {
     Profile {
         table: String,
     },
-    /// The estimated plan of one reading statement.
+    /// The estimated plan of one reading statement, or its actual plan, which runs it.
     Explain {
         sql: String,
+        mode: PlanMode,
     },
 }
 
@@ -101,16 +103,41 @@ pub fn list_connections() -> Result<String, CliError> {
 }
 
 pub fn run(request: Request) -> Result<String, CliError> {
-    if let Work::Query { sql, .. } | Work::Explain { sql } = &request.work
-        && !sql_text::read_only::is_read_only_query(sql)
+    let sql = match &request.work {
+        Work::Query { sql, .. } | Work::Explain { sql, .. } => Some(sql.as_str()),
+        Work::Schema { .. } | Work::Profile { .. } => None,
+    };
+    // A write is refused before any connection is looked up.
+    if let Some(sql) = sql
+        && !sql_text::read_only::is_read_only_query_with(sql, Calls::Any)
     {
-        return Err(CliError::new(
-            ErrorKind::NotReadOnly,
-            "querent-cli runs one statement that only reads",
-        )
-        .with_hint("Send a single SELECT, WITH … SELECT, VALUES or TABLE statement; calls to functions it does not know count as writes"));
+        return Err(not_read_only());
     }
     let mut saved = find_connection(&request.connection)?;
+    let actual = matches!(
+        request.work,
+        Work::Explain {
+            mode: PlanMode::Actual,
+            ..
+        }
+    );
+    if actual
+        && !matches!(
+            saved.settings.driver,
+            DriverKind::SqlServer | DriverKind::Fabric | DriverKind::Postgres
+        )
+    {
+        return Err(CliError::argument("this database gives no actual plan")
+            .with_hint("Use the estimated plan: leave out --plan actual"));
+    }
+    // Where the server refuses writes, any function may be called, but an
+    // actual plan runs the statement outside that check's reach of the CLI.
+    if let Some(sql) = sql
+        && (!enforces_read_only(saved.settings.driver) || actual)
+        && !sql_text::read_only::is_read_only_query(sql)
+    {
+        return Err(not_read_only());
+    }
     if saved.agent_access == AgentAccess::Off {
         return Err(CliError::new(
             ErrorKind::AgentAccessOff,
@@ -129,6 +156,14 @@ pub fn run(request: Request) -> Result<String, CliError> {
     // A blocking driver call that ignored the cancel would hold a plain drop forever.
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
     answer
+}
+
+fn not_read_only() -> CliError {
+    CliError::new(
+        ErrorKind::NotReadOnly,
+        "querent-cli runs one statement that only reads",
+    )
+    .with_hint("Send a single SELECT, WITH … SELECT, VALUES or TABLE statement; on SQL Server, Fabric and Snowflake, calls to functions it does not know count as writes")
 }
 
 /// Entra sign-in reuses the refresh token the app saved; a prompt goes to
@@ -249,16 +284,20 @@ async fn run_on_server(
                 )
                 .await
             }
-            Work::Explain { sql } => {
+            Work::Explain { sql, mode } => {
                 let started = Instant::now();
                 connection
-                    .explain(driver.dialect(), &sql, &cancel)
+                    .plan(driver.dialect(), &sql, mode, &cancel)
                     .await
                     .map_err(|error| CliError::from_query(&error))
                     .map(|plan| {
                         json!({
                             "connection": saved.name,
                             "database": database,
+                            "plan": match plan.mode {
+                                PlanMode::Estimated => "estimated",
+                                PlanMode::Actual => "actual",
+                            },
                             "statements": plan.roots.iter().map(plan_json).collect::<Vec<_>>(),
                             "total_cost": plan.total_cost(),
                             "elapsed_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -461,6 +500,12 @@ fn plan_json(node: &PlanNode) -> Json {
     }
     if let Some(rows) = node.rows {
         entry["rows"] = Json::from(rows);
+    }
+    if let Some(rows) = node.actual_rows {
+        entry["actual_rows"] = Json::from(rows);
+    }
+    if let Some(milliseconds) = node.actual_ms {
+        entry["actual_ms"] = Json::from(milliseconds);
     }
     if !node.children.is_empty() {
         entry["children"] = node.children.iter().map(plan_json).collect();
