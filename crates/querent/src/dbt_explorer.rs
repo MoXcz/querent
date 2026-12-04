@@ -820,8 +820,7 @@ impl DbtExplorer {
                 Load::Loaded(project) => project.name.clone(),
                 Load::Loading | Load::Failed(_) => root
                     .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
+                    .map_or_default(|name| name.to_string_lossy().into_owned()),
             };
             let detail = self
                 .preview_databases

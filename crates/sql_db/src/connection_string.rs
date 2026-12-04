@@ -554,8 +554,7 @@ pub(crate) fn parse_postgres_string(
             user: config.get_user().unwrap_or_default().to_owned(),
             password: config
                 .get_password()
-                .map(|password| String::from_utf8_lossy(password).into_owned())
-                .unwrap_or_default(),
+                .map_or_default(|password| String::from_utf8_lossy(password).into_owned()),
         },
         encryption,
         ..crate::ConnectionSettings::new(crate::DriverKind::Postgres)

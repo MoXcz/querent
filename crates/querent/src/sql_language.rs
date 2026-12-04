@@ -125,8 +125,7 @@ fn tab_catalog(
         .upgrade()?
         .read(cx)
         .selected_value()
-        .map(|database| database.trim().to_owned())
-        .unwrap_or_default();
+        .map_or_default(|database| database.trim().to_owned());
     let current_name = match database.as_str() {
         "" if is_file => "main".to_owned(),
         "" => return None,

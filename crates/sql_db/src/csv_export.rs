@@ -121,8 +121,7 @@ pub fn cells_as_tsv(
     written
         .ok()
         .and_then(|()| writer.into_inner().ok())
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default()
+        .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn csv_field(value: &Value) -> String {

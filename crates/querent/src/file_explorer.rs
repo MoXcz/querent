@@ -625,8 +625,7 @@ impl FileExplorer {
             NameRequest::Rename(path) => (
                 "Rename",
                 path.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
+                    .map_or_default(|name| name.to_string_lossy().into_owned()),
             ),
         };
         let placeholder = match &request {
@@ -915,8 +914,7 @@ impl FileExplorer {
             let label = row
                 .path
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_default(|name| name.to_string_lossy().into_owned());
             let kind = if row.is_dir {
                 EntryKind::Directory
             } else {

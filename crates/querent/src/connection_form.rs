@@ -384,10 +384,7 @@ impl ConnectionForm {
         self.host_name_in_certificate
             .clone_from(&settings.host_name_in_certificate);
         set_text(&self.server, &settings.server, window, cx);
-        let port = settings
-            .port
-            .map(|port| port.to_string())
-            .unwrap_or_default();
+        let port = settings.port.map_or_default(|port| port.to_string());
         set_text(&self.port, &port, window, cx);
         set_text(&self.database, &settings.database, window, cx);
         let text_of = |value: &Option<String>| value.clone().unwrap_or_default();

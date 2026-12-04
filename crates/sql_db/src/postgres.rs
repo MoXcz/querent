@@ -794,9 +794,7 @@ fn connect_error(config: &PgConfig, error: &tokio_postgres::Error) -> QueryError
         return QueryError::Connect(message);
     }
     let text = error.to_string();
-    let source = std::error::Error::source(error)
-        .map(|source| format!(": {source}"))
-        .unwrap_or_default();
+    let source = std::error::Error::source(error).map_or_default(|source| format!(": {source}"));
     let hint = if source.contains("certificate") && !config.trust_server_certificate {
         " The server's certificate is not trusted; tick \"Trust the server certificate\" if you trust this server."
     } else if text.contains("does not support TLS") || source.contains("does not support TLS") {

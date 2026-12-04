@@ -345,7 +345,7 @@ impl ResultsTable {
             .clone()
             .filter(|menu| menu.read(cx).column() == column_index);
         let align_right = column.is_some_and(|column| column.align == TextAlign::Right);
-        let name = column.map(|column| column.name.clone()).unwrap_or_default();
+        let name = column.map_or_default(|column| column.name.clone());
         let selected = self.cells.is_some_and(|range| {
             range.columns().contains(&column_index) && self.covers_every_row(range)
         });
@@ -774,8 +774,7 @@ impl TableDelegate for ResultsTable {
             return (row_index + 1).to_string();
         };
         self.value(row_index, column_index)
-            .map(ToString::to_string)
-            .unwrap_or_default()
+            .map_or_default(ToString::to_string)
     }
 
     fn context_menu(

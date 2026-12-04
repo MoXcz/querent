@@ -458,8 +458,7 @@ impl QueryTab {
         self.database_select
             .read(cx)
             .selected_value()
-            .map(|database| database.trim().to_owned())
-            .unwrap_or_default()
+            .map_or_default(|database| database.trim().to_owned())
     }
 
     /// Refills the picker from the cached list, keeping `current` in it.
@@ -807,8 +806,7 @@ impl QueryTab {
         let ranges = self
             .block_cursor
             .as_ref()
-            .map(|collection| collection.get_ranges(cx))
-            .unwrap_or_default();
+            .map_or_default(|collection| collection.get_ranges(cx));
         if drawn == self.drawn_block_cursor && ranges.as_slice() == wanted.as_slice() {
             return;
         }

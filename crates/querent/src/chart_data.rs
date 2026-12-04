@@ -433,8 +433,7 @@ impl Request<'_> {
         }
         let split = self
             .split
-            .map(|split| format!(" and {}", self.name(split)))
-            .unwrap_or_default();
+            .map_or_default(|split| format!(" and {}", self.name(split)));
         format!("{} by {}{split}", names.join(", "), self.name(self.x))
     }
 

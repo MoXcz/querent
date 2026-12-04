@@ -499,8 +499,7 @@ fn redirect_outcome(target: &str, state: &str) -> Option<Result<String, QueryErr
     let error = pairs.get("error").cloned().unwrap_or_default();
     let description = pairs
         .get("error_description")
-        .map(|text| first_line(text))
-        .unwrap_or_default();
+        .map_or_default(|text| first_line(text));
     Some(Err(QueryError::Auth(format!("{error}: {description}"))))
 }
 

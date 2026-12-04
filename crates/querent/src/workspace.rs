@@ -1125,8 +1125,7 @@ impl Workspace {
     fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
         let fields = self
             .active_tab()
-            .map(|tab| tab.read(cx).connection_fields(cx))
-            .unwrap_or_default();
+            .map_or_default(|tab| tab.read(cx).connection_fields(cx));
         self.open_tab(fields, window, cx);
     }
 
@@ -1372,7 +1371,7 @@ impl Workspace {
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = self.active_tab().map(|tab| tab.read(cx));
-        let status = tab.map(|tab| tab.run_status(cx)).unwrap_or_default();
+        let status = tab.map_or_default(|tab| tab.run_status(cx));
         let vim_status = tab.and_then(|tab| tab.vim_status(cx));
         let server_status = tab
             .and_then(|tab| tab.connection_fields(cx).connection)

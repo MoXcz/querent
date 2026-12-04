@@ -325,22 +325,19 @@ impl TableInfo {
         let spec = metadata.partition_spec_by_id(manifest.file.partition_spec_id);
         let partition_type = spec
             .and_then(|spec| spec.partition_type(metadata.current_schema()).ok())
-            .map(|partition| {
+            .map_or_default(|partition| {
                 partition
                     .fields()
                     .iter()
                     .map(|field| (*field.field_type).clone())
                     .collect::<Vec<Type>>()
-            })
-            .unwrap_or_default();
-        let transforms: Vec<(String, Transform)> = spec
-            .map(|spec| {
-                spec.fields()
-                    .iter()
-                    .map(|field| (field.name.clone(), field.transform))
-                    .collect()
-            })
-            .unwrap_or_default();
+            });
+        let transforms: Vec<(String, Transform)> = spec.map_or_default(|spec| {
+            spec.fields()
+                .iter()
+                .map(|field| (field.name.clone(), field.transform))
+                .collect()
+        });
         Ok(read
             .entries()
             .iter()
