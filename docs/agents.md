@@ -36,20 +36,21 @@ querent-cli query -c warehouse --sql "select top 10 * from sales.orders" --limit
 querent-cli query -c warehouse --sql-file report.sql --format md
 querent-cli profile -c warehouse --table sales.orders
 querent-cli explain -c warehouse --sql "select * from sales.orders where id = 7"
+querent-cli check reports/orders.dash --run
 ```
 
 `query` returns `columns` with their types, `rows`, `row_count`, `truncated` (the server had more rows than `--limit`, default 100) and `elapsed_ms`. `--timeout SECONDS` (default 60) and Ctrl+C cancel the query on the server.
 
-`profile` looks the table up in the catalog, then computes on the server each column's `count`, `nulls`, `distinct`, `min`, `max` and, for numbers, `quartiles` (`p25`, `p50`, `p75`). `explain` checks the statement as `query` does and returns the plan as a tree of `{operator, object, detail, cost, rows, children}`; with the default estimated plan nothing runs. SQLite and Snowflake estimate no cost or rows. `--plan actual` runs the statement and adds `actual_rows` and `actual_ms` to each step, on SQL Server, Fabric and PostgreSQL. `--help` on each command lists its options and output.
+`profile` looks the table up in the catalog, then computes on the server each column's `count`, `nulls`, `distinct`, `min`, `max` and, for numbers, `quartiles` (`p25`, `p50`, `p75`). `explain` checks the statement as `query` does and returns the plan as a tree of `{operator, object, detail, cost, rows, children}`; with the default estimated plan nothing runs. SQLite and Snowflake estimate no cost or rows. `--plan actual` runs the statement and adds `actual_rows` and `actual_ms` to each step, on SQL Server, Fabric and PostgreSQL. `check FILE` validates a [dashboard](dashboards.md) file without a database; `--run` also runs its queries, read-only, on connections with agent access, and checks each plot's columns. A file with errors exits 1 with kind `invalid_dashboard` and a `diagnostics` list of `{severity, line, message}`. `--help` on each command lists its options and output.
 
 ## Errors
 
-An error is `{"error": {"kind", "message", "hint"}}` on stderr.
+An error is `{"error": {"kind", "message", "hint"}}` on stderr; `invalid_dashboard` adds `diagnostics`.
 
 | Exit | Kinds |
 | --- | --- |
 | 0 | done |
-| 1 | `config`, `auth`, `connect`, `sql`, `connection_lost`, `io` |
+| 1 | `config`, `auth`, `connect`, `sql`, `connection_lost`, `io`, `invalid_dashboard` |
 | 2 | `argument`, `unknown_connection`, `unknown_table` |
 | 3 | `agent_access_off`, `not_read_only` |
 | 4 | `timeout` |

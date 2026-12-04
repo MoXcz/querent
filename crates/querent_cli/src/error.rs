@@ -30,6 +30,8 @@ pub enum ErrorKind {
     Timeout,
     Interrupted,
     Io,
+    /// A dashboard file has errors; `diagnostics` lists them.
+    InvalidDashboard,
 }
 
 impl ErrorKind {
@@ -48,6 +50,7 @@ impl ErrorKind {
             Self::Timeout => "timeout",
             Self::Interrupted => "interrupted",
             Self::Io => "io",
+            Self::InvalidDashboard => "invalid_dashboard",
         }
     }
 
@@ -64,7 +67,8 @@ impl ErrorKind {
             | Self::Connect
             | Self::Sql
             | Self::ConnectionLost
-            | Self::Io => 1,
+            | Self::Io
+            | Self::InvalidDashboard => 1,
         }
     }
 }
@@ -74,6 +78,8 @@ pub struct CliError {
     pub kind: ErrorKind,
     pub message: String,
     pub hint: Option<String>,
+    /// More to read than a message, such as a dashboard's problems.
+    pub details: Option<Box<(&'static str, serde_json::Value)>>,
 }
 
 impl CliError {
@@ -82,6 +88,7 @@ impl CliError {
             kind,
             message: message.to_string(),
             hint: None,
+            details: None,
         }
     }
 
@@ -92,6 +99,12 @@ impl CliError {
     #[must_use]
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_details(mut self, key: &'static str, value: serde_json::Value) -> Self {
+        self.details = Some(Box::new((key, value)));
         self
     }
 
@@ -122,11 +135,12 @@ impl CliError {
             | ErrorKind::ConnectionLost
             | ErrorKind::Timeout
             | ErrorKind::Interrupted
-            | ErrorKind::Io => error,
+            | ErrorKind::Io
+            | ErrorKind::InvalidDashboard => error,
         }
     }
 
-    /// `{"error": {"kind", "message", "hint"?}}`.
+    /// `{"error": {"kind", "message", "hint"?, ...details}}`.
     pub fn to_json(&self) -> serde_json::Value {
         let mut body = serde_json::json!({
             "kind": self.kind.name(),
@@ -134,6 +148,10 @@ impl CliError {
         });
         if let Some(hint) = &self.hint {
             body["hint"] = serde_json::Value::from(hint.as_str());
+        }
+        if let Some(details) = &self.details {
+            let (key, value) = details.as_ref();
+            body[*key] = value.clone();
         }
         serde_json::json!({ "error": body })
     }

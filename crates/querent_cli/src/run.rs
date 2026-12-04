@@ -168,7 +168,7 @@ fn not_read_only() -> CliError {
 
 /// Entra sign-in reuses the refresh token the app saved; a prompt goes to
 /// stderr, since stdout carries only the answer.
-fn set_sign_in_hooks() {
+pub(crate) fn set_sign_in_hooks() {
     sql_db::entra::set_sign_in_hooks(sql_db::entra::SignInHooks {
         prompt: Box::new(|prompt| {
             let line = match prompt {
@@ -316,7 +316,7 @@ async fn run_on_server(
 
 /// Runs `work` until it ends, the timeout passes or Ctrl+C is pressed. A stop
 /// cancels on the server through `cancel` and waits a moment for that to land.
-async fn until_stopped(
+pub(crate) async fn until_stopped(
     work: impl Future<Output = Result<String, CliError>>,
     cancel: &CancelHandle,
     timeout: Duration,

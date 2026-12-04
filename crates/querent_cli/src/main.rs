@@ -1,6 +1,7 @@
 //! `querent-cli`: Querent's saved connections, their schemas and read-only
 //! queries as JSON, for agents. Errors are JSON on stderr with a stable exit code.
 
+mod check;
 mod error;
 mod output;
 mod run;
@@ -24,6 +25,7 @@ Usage:
   querent-cli schema -c NAME [OPTIONS]       Tables, views and their columns
   querent-cli query -c NAME --sql SQL [...]  Run one reading statement
   querent-cli profile -c NAME --table TABLE  Each column's counts, range and quartiles
+  querent-cli check FILE [--run]             Problems in a .dash dashboard file
   querent-cli explain -c NAME --sql SQL      A plan (--plan estimated|actual) of one reading statement
   querent-cli --version
 
@@ -31,7 +33,7 @@ Run `querent-cli <command> --help` for its options. Output is one JSON
 object on stdout. An error is {\"error\": {kind, message, hint?}} on stderr.
 
 Exit codes: 0 done; 1 failed (kinds config, auth, connect, sql,
-connection_lost, io); 2 a mistake in the call (argument, unknown_connection,
+connection_lost, io, invalid_dashboard); 2 a mistake in the call (argument, unknown_connection,
 unknown_table); 3 refused (agent_access_off, not_read_only); 4 timeout;
 130 Ctrl+C. A timeout and Ctrl+C cancel the query on the server.
 
@@ -132,6 +134,21 @@ estimated cost of the step and all under it, in the server's own units;
 SQLite and Snowflake estimate no cost or rows (total_cost is null).
 ";
 
+const CHECK_HELP: &str = "\
+Usage: querent-cli check FILE [--run] [--timeout SECONDS]
+
+Checks a .dash dashboard file without a database: its syntax, the
+attributes each block takes, and that queries, plots and filters name ones
+that exist. --run also runs each query, read-only and on connections with
+agent access, and checks that every plot's columns are among its query's.
+
+Output: {file, valid: true, diagnostics: [{severity, line, message}],
+queries?: [{name, connection, columns, rows, truncated} | {name,
+connection, error}]}; warnings may be listed. With an error the exit code
+is 1 and stderr holds {error: {kind: invalid_dashboard, message, hint,
+diagnostics}}.
+";
+
 const DEFAULT_LIMIT: usize = 100;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -186,6 +203,8 @@ fn dispatch(arguments: &[String]) -> Result<String, CliError> {
         "query" if wants_help => Ok(QUERY_HELP.trim_end().to_owned()),
         "profile" if wants_help => Ok(PROFILE_HELP.trim_end().to_owned()),
         "explain" if wants_help => Ok(EXPLAIN_HELP.trim_end().to_owned()),
+        "check" if wants_help => Ok(CHECK_HELP.trim_end().to_owned()),
+        "check" => check_command(rest),
         "connections" => {
             Flags::parse(rest, &[], "connections")?;
             run::list_connections()
@@ -255,6 +274,39 @@ fn dispatch(arguments: &[String]) -> Result<String, CliError> {
         other => Err(CliError::argument(format!("unknown command {other:?}"))
             .with_hint("Run querent-cli --help")),
     }
+}
+
+/// `check FILE [--run] [--timeout SECONDS]`: one positional argument and a switch.
+fn check_command(arguments: &[String]) -> Result<String, CliError> {
+    let mut file = None;
+    let mut run_queries = false;
+    let mut timeout = DEFAULT_TIMEOUT;
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "--run" => run_queries = true,
+            "--timeout" => {
+                let seconds = arguments
+                    .next()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .filter(|seconds| *seconds > 0)
+                    .ok_or_else(|| {
+                        CliError::argument("--timeout takes a whole number of seconds above 0")
+                    })?;
+                timeout = Duration::from_secs(seconds);
+            }
+            flag if flag.starts_with('-') => {
+                return Err(CliError::argument(format!("unexpected argument {flag:?}"))
+                    .with_hint("Run querent-cli check --help"));
+            }
+            path if file.is_none() => file = Some(std::path::PathBuf::from(path)),
+            _ => return Err(CliError::argument("check takes one file")),
+        }
+    }
+    let file = file.ok_or_else(|| {
+        CliError::argument("check needs a file").with_hint("querent-cli check dashboard.dash")
+    })?;
+    check::check(&file, run_queries, timeout)
 }
 
 fn read_sql_file(path: &str) -> Result<String, CliError> {

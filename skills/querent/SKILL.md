@@ -18,7 +18,8 @@ Use the real `querent-cli` binary. Never pretend a query ran, and never connect 
 5. Write one statement that only reads. Compute totals and counts in SQL, not by adding up preview rows.
 6. Check the exit code before reading stdout. On success, read `truncated`: `true` means the server had more rows than `--limit`, so the rows are not the whole answer.
 7. Answer from the returned values, naming the connection, the SQL and any truncation. `--format md` gives a Markdown table for the user to read; parse JSON.
-8. When a query is slow or the user asks why, `querent-cli explain -c NAME --sql "SELECT ..."` returns the estimated plan without running it: look for scans of large tables and the steps with the largest `cost`. `--plan actual` runs it and reports `actual_rows` and `actual_ms` per step (SQL Server, Fabric, PostgreSQL); ask the user first when the query is heavy.
+8. To write or fix a dashboard (`.dash`, see `docs/dashboards.md` in the Querent repo), run `querent-cli check FILE --run` after each edit and fix every diagnostic at its line.
+9. When a query is slow or the user asks why, `querent-cli explain -c NAME --sql "SELECT ..."` returns the estimated plan without running it: look for scans of large tables and the steps with the largest `cost`. `--plan actual` runs it and reports `actual_rows` and `actual_ms` per step (SQL Server, Fabric, PostgreSQL); ask the user first when the query is heavy.
 
 ## Errors
 
