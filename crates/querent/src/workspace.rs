@@ -5,6 +5,7 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::status_bar::StatusBar;
@@ -296,6 +297,9 @@ impl Workspace {
         self.sync_dbt_folders(cx);
         self.iceberg_explorer.update(cx, |explorer, cx| {
             explorer.restore(saved.iceberg_catalogs, cx);
+        });
+        self.explorer.update(cx, |explorer, cx| {
+            explorer.set_collapsed_groups(saved.collapsed_groups, cx);
         });
         for tab in saved.tabs {
             self.open_saved_tab(tab, window, cx);
@@ -857,6 +861,7 @@ impl Workspace {
             last_version: Some(crate::release_notes::CURRENT_VERSION.to_owned()),
             dbt_databases: self.dbt_explorer.read(cx).preview_databases(),
             iceberg_catalogs: self.iceberg_explorer.read(cx).saved_catalogs(),
+            collapsed_groups: self.explorer.read(cx).collapsed_groups(),
         }
     }
 
@@ -937,6 +942,67 @@ impl Workspace {
         });
     }
 
+    /// Asks for a group name, then passes the trimmed, non-empty name to `done`.
+    fn ask_group_name(
+        title: &'static str,
+        current: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl Fn(String, &mut Window, &mut App) + 'static,
+    ) {
+        let groups = connections::group_names(cx).join(", ");
+        let current = current.to_owned();
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("Prod, Dev, Clients, Agents…");
+            input.set_value(current, window, cx);
+            input
+        });
+        let focus = input.clone();
+        let done = std::rc::Rc::new(done);
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let muted = cx.theme().muted_foreground;
+            let input = input.clone();
+            let done = done.clone();
+            let existing = (!groups.is_empty()).then(|| {
+                div().text_xs().text_color(muted).child(format!(
+                    "Existing groups: {groups}. Using one of these names joins it."
+                ))
+            });
+            dialog
+                .title(title)
+                .w(px(420.))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(Input::new(&input))
+                        .children(existing),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("cancel").label("Cancel").outline()),
+                        )
+                        .child(
+                            DialogAction::new().child(Button::new("ok").label("Save").primary()),
+                        ),
+                )
+                .on_ok(move |_, window, cx| {
+                    let Some(group) =
+                        sql_config::connections::group_name(Some(&input.read(cx).value()))
+                    else {
+                        window.push_notification("Enter a group name.", cx);
+                        return false;
+                    };
+                    done(group, window, cx);
+                    true
+                })
+        });
+        window.defer(cx, move |window, cx| {
+            focus.update(cx, |input, cx| input.focus(window, cx));
+        });
+    }
+
     fn on_explorer_event(
         &mut self,
         _: &Entity<ObjectExplorer>,
@@ -985,8 +1051,38 @@ impl Workspace {
                 }
             }
             ExplorerEvent::AddConnection => Self::open_connection_dialog(None, window, cx),
+            ExplorerEvent::GroupsToggled => self.schedule_session_save(cx),
+            ExplorerEvent::MoveToNewGroup(connection) => {
+                let connection = connection.clone();
+                Self::ask_group_name("New group", "", window, cx, move |group, _, cx| {
+                    connections::set_group(
+                        cx,
+                        |saved| saved.name == connection.as_ref(),
+                        Some(&group),
+                    );
+                });
+            }
+            ExplorerEvent::RenameGroup(old) => {
+                let current = old.to_string();
+                let old = old.clone();
+                let explorer = self.explorer.downgrade();
+                Self::ask_group_name("Rename group", &current, window, cx, move |group, _, cx| {
+                    // Closed stays closed under the new name.
+                    let renamed = explorer.update(cx, |explorer, cx| {
+                        explorer.rename_collapsed_group(&old, &group, cx);
+                    });
+                    if let Err(error) = renamed {
+                        tracing::debug!(%error, "explorer closed while renaming a group");
+                    }
+                    connections::set_group(
+                        cx,
+                        |saved| saved.group.as_deref() == Some(old.as_ref()),
+                        Some(&group),
+                    );
+                });
+            }
             ExplorerEvent::EditConnection(saved) => {
-                Self::open_connection_dialog(Some(saved.clone()), window, cx);
+                Self::open_connection_dialog(Some(saved.as_ref().clone()), window, cx);
             }
             ExplorerEvent::DeleteConnection(name) => {
                 let name = name.clone();

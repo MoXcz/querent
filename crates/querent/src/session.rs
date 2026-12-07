@@ -32,6 +32,9 @@ pub struct Session {
     pub dbt_databases: BTreeMap<PathBuf, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub iceberg_catalogs: Vec<SavedCatalog>,
+    /// Connection groups shown closed in the database sidebar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collapsed_groups: Vec<String>,
 }
 
 /// An Iceberg REST catalog in the sidebar; its credential is in the keychain.
@@ -205,6 +208,7 @@ mod tests {
                 uri: "http://localhost:8181".to_owned(),
                 warehouse: String::new(),
             }],
+            collapsed_groups: vec!["Prod".to_owned()],
         };
         let text = serde_json::to_string(&session).unwrap();
         assert_eq!(serde_json::from_str::<Session>(&text).unwrap(), session);

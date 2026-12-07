@@ -1,7 +1,7 @@
 //! Sidebar tree of saved connections and their databases, schemas, objects and
 //! columns, loaded lazily on expand, like SSMS's Object Explorer.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -11,9 +11,10 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
-    WeakEntity, Window, div, prelude::FluentBuilder as _, px, uniform_list,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    uniform_list,
 };
 use sql_db::{
     CatalogObject, ColumnInfo, Connection, ConnectionConfig, Dialect, ObjectKind, QueryError,
@@ -51,9 +52,15 @@ pub enum ExplorerEvent {
     },
     InsertText(String),
     AddConnection,
-    EditConnection(SavedConnection),
+    EditConnection(Box<SavedConnection>),
     /// Ask before deleting: the connection's stored secret goes with it.
     DeleteConnection(SharedString),
+    /// Ask for a group's name, then move the connection into it.
+    MoveToNewGroup(SharedString),
+    /// Ask for the group's new name.
+    RenameGroup(SharedString),
+    /// A group opened or closed; the session keeps which are closed.
+    GroupsToggled,
 }
 
 impl EventEmitter<ExplorerEvent> for ObjectExplorer {}
@@ -79,6 +86,8 @@ impl ObjectKey {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum NodeId {
+    /// A section of saved connections, above them in the tree.
+    ConnectionGroup(SharedString),
     Connection(SharedString),
     Database(SharedString, SharedString),
     /// A schema's folder, when objects are grouped by schema.
@@ -148,6 +157,10 @@ type MenuAction = Box<dyn Fn(&mut ObjectExplorer, &mut Context<ObjectExplorer>)>
 pub struct ObjectExplorer {
     filter_input: Entity<InputState>,
     expanded: HashSet<NodeId>,
+    /// Groups shown closed. A group opens by default, so a connection just moved stays in sight.
+    collapsed_groups: BTreeSet<String>,
+    /// A hash of the saved connections without their groups, as the tree last loaded them.
+    loaded_for: Option<u64>,
     selected: Option<NodeId>,
     databases: HashMap<SharedString, Load<Arc<Vec<SharedString>>>>,
     objects: HashMap<(SharedString, SharedString), Load<Arc<Vec<CatalogObject>>>>,
@@ -182,6 +195,8 @@ impl ObjectExplorer {
         Self {
             filter_input,
             expanded: HashSet::new(),
+            collapsed_groups: BTreeSet::new(),
+            loaded_for: loaded_hash(connections::all(cx)),
             selected: None,
             databases: HashMap::new(),
             objects: HashMap::new(),
@@ -199,8 +214,23 @@ impl ObjectExplorer {
     }
 
     /// Saved connections changed: drop everything loaded, since a connection
-    /// string may now point elsewhere.
+    /// string may now point elsewhere. Moving connections between groups keeps it.
     fn reset(&mut self, cx: &mut Context<Self>) {
+        let groups = connections::group_names(cx);
+        if prune_collapsed(&mut self.collapsed_groups, &groups) {
+            cx.emit(ExplorerEvent::GroupsToggled);
+        }
+        let now = loaded_hash(connections::all(cx));
+        if now.is_some() && now == self.loaded_for {
+            if matches!(&self.selected, Some(NodeId::ConnectionGroup(group)) if !groups.iter().any(|name| name == group.as_ref()))
+            {
+                self.selected = None;
+            }
+            self.tree_version += 1;
+            cx.notify();
+            return;
+        }
+        self.loaded_for = now;
         self.expanded.clear();
         self.selected = None;
         self.databases.clear();
@@ -212,6 +242,25 @@ impl ObjectExplorer {
         cx.notify();
     }
 
+    /// The groups shown closed, for the session.
+    pub fn collapsed_groups(&self) -> Vec<String> {
+        self.collapsed_groups.iter().cloned().collect()
+    }
+
+    pub fn set_collapsed_groups(&mut self, groups: Vec<String>, cx: &mut Context<Self>) {
+        self.collapsed_groups = groups.into_iter().collect();
+        self.tree_version += 1;
+        cx.notify();
+    }
+
+    /// Keeps a closed group closed under its new name.
+    pub fn rename_collapsed_group(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
+        let existing = connections::group_names(cx);
+        if rename_collapsed(&mut self.collapsed_groups, old, new, &existing) {
+            cx.emit(ExplorerEvent::GroupsToggled);
+        }
+    }
+
     /// Opens the tree down to an object, loading each level, then selects and scrolls to it.
     pub fn reveal(
         &mut self,
@@ -221,6 +270,12 @@ impl ObjectExplorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let group = connections::find(cx, &connection).and_then(|saved| saved.group.clone());
+        if let Some(group) = group
+            && self.collapsed_groups.remove(&group)
+        {
+            cx.emit(ExplorerEvent::GroupsToggled);
+        }
         let kind = object.kind;
         let schema = SharedString::from(object.schema.clone());
         let by_schema = settings::get(cx).explorer_group_by_schema;
@@ -297,6 +352,19 @@ impl ObjectExplorer {
     fn toggle(&mut self, id: &NodeId, cx: &mut Context<Self>) {
         self.tree_version += 1;
         self.pending_reveal = None;
+        if let NodeId::ConnectionGroup(group) = id {
+            // Every group shows open while filtering; a click must not change what is saved.
+            if !self.filter_input.read(cx).value().trim().is_empty() {
+                return;
+            }
+            let group = group.to_string();
+            if !self.collapsed_groups.remove(&group) {
+                self.collapsed_groups.insert(group);
+            }
+            cx.emit(ExplorerEvent::GroupsToggled);
+            cx.notify();
+            return;
+        }
         if self.expanded.remove(id) {
             cx.notify();
             return;
@@ -327,7 +395,7 @@ impl ObjectExplorer {
                     self.load_columns(key.clone(), cx);
                 }
             }
-            NodeId::Group(..) | NodeId::Schema(..) => {}
+            NodeId::ConnectionGroup(_) | NodeId::Group(..) | NodeId::Schema(..) => {}
         }
     }
 
@@ -449,6 +517,17 @@ impl ObjectExplorer {
     fn refresh(&mut self, id: &NodeId, cx: &mut Context<Self>) {
         self.tree_version += 1;
         match id {
+            NodeId::ConnectionGroup(group) => {
+                let members: Vec<SharedString> = connections::all(cx)
+                    .iter()
+                    .filter(|saved| saved.group.as_deref() == Some(group.as_ref()))
+                    .map(|saved| saved.name.clone().into())
+                    .collect();
+                for connection in members {
+                    self.refresh(&NodeId::Connection(connection), cx);
+                }
+                return;
+            }
             NodeId::Connection(connection) => {
                 schema_cache::invalidate(cx, connection, None);
                 self.databases.remove(connection);
@@ -617,41 +696,76 @@ impl ObjectExplorer {
         let filter = self.filter_input.read(cx).value().trim().to_lowercase();
         let group_by_schema = settings::get(cx).explorer_group_by_schema;
         let mut rows = Vec::new();
-        for saved in connections::all(cx) {
-            let connection = SharedString::from(saved.name.clone());
-            let id = NodeId::Connection(connection.clone());
-            let expanded = self.expanded.contains(&id);
-            rows.push(node_row(id, 0, connection.clone(), Some(expanded)));
-            if !expanded {
-                continue;
-            }
-            let Some(databases) = Self::load_rows(self.databases.get(&connection), 1, &mut rows)
-            else {
-                continue;
-            };
-            for database in databases.iter() {
-                let id = NodeId::Database(connection.clone(), database.clone());
-                let expanded = self.expanded.contains(&id);
-                rows.push(node_row(id, 1, database.clone(), Some(expanded)));
-                if !expanded {
-                    continue;
+        let listed = connection_rows(
+            connections::all(cx),
+            &self.collapsed_groups,
+            !filter.is_empty(),
+        );
+        for listed in listed {
+            match listed {
+                TopRow::Group { name, expanded } => {
+                    let label = SharedString::from(name.to_owned());
+                    let id = NodeId::ConnectionGroup(label.clone());
+                    rows.push(node_row(id, 0, label, Some(expanded)));
                 }
-                let key = (connection.clone(), database.clone());
-                let Some(objects) = Self::load_rows(self.objects.get(&key), 2, &mut rows) else {
-                    continue;
-                };
-                let place = (&connection, database);
-                if group_by_schema {
-                    self.push_schemas(place, &objects, &filter, &mut rows);
-                } else {
-                    let all: Vec<&CatalogObject> = objects.iter().collect();
-                    for kind in ObjectKind::ALL {
-                        self.push_group(place, None, kind, &all, &filter, &mut rows);
+                TopRow::Connection { name, grouped } => {
+                    let start = rows.len();
+                    self.push_connection(
+                        &SharedString::from(name.to_owned()),
+                        &filter,
+                        group_by_schema,
+                        &mut rows,
+                    );
+                    // A grouped connection's whole subtree sits one level in.
+                    if grouped {
+                        for row in rows.iter_mut().skip(start) {
+                            row.depth += 1;
+                        }
                     }
                 }
             }
         }
         rows
+    }
+
+    /// A connection's row and, when open, everything loaded under it.
+    fn push_connection(
+        &self,
+        connection: &SharedString,
+        filter: &str,
+        group_by_schema: bool,
+        rows: &mut Vec<Row>,
+    ) {
+        let id = NodeId::Connection(connection.clone());
+        let expanded = self.expanded.contains(&id);
+        rows.push(node_row(id, 0, connection.clone(), Some(expanded)));
+        if !expanded {
+            return;
+        }
+        let Some(databases) = Self::load_rows(self.databases.get(connection), 1, rows) else {
+            return;
+        };
+        for database in databases.iter() {
+            let id = NodeId::Database(connection.clone(), database.clone());
+            let expanded = self.expanded.contains(&id);
+            rows.push(node_row(id, 1, database.clone(), Some(expanded)));
+            if !expanded {
+                continue;
+            }
+            let key = (connection.clone(), database.clone());
+            let Some(objects) = Self::load_rows(self.objects.get(&key), 2, rows) else {
+                continue;
+            };
+            let place = (connection, database);
+            if group_by_schema {
+                self.push_schemas(place, &objects, filter, rows);
+            } else {
+                let all: Vec<&CatalogObject> = objects.iter().collect();
+                for kind in ObjectKind::ALL {
+                    self.push_group(place, None, kind, &all, filter, rows);
+                }
+            }
+        }
     }
 
     /// Database → schema → Tables, Views, ... → objects; kinds a schema has none of are left out.
@@ -818,18 +932,35 @@ impl ObjectExplorer {
         id: &NodeId,
         menu: PopupMenu,
         explorer: &WeakEntity<Self>,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
-        let item = |label: &'static str, action: MenuAction| {
-            let explorer = explorer.clone();
-            PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                let updated = explorer.update(cx, |this, cx| action(this, cx));
-                if let Err(error) = updated {
-                    tracing::debug!(%error, "explorer closed before the menu action");
-                }
-            })
-        };
+        let item = |label: &'static str, action: MenuAction| menu_item(label, explorer, action);
         match id.clone() {
+            NodeId::ConnectionGroup(group) => {
+                let rename = group.clone();
+                let refresh_id = id.clone();
+                menu.item(item(
+                    "Rename group…",
+                    Box::new(move |_, cx| cx.emit(ExplorerEvent::RenameGroup(rename.clone()))),
+                ))
+                .item(item(
+                    "Ungroup",
+                    Box::new(move |_, cx| {
+                        let group = group.clone();
+                        connections::set_group(
+                            cx,
+                            |saved| saved.group.as_deref() == Some(group.as_ref()),
+                            None,
+                        );
+                    }),
+                ))
+                .separator()
+                .item(item(
+                    "Refresh",
+                    Box::new(move |this, cx| this.refresh(&refresh_id, cx)),
+                ))
+            }
             NodeId::Connection(connection) => {
                 let saved = connections::find(cx, &connection).cloned();
                 let delete_name = connection;
@@ -839,12 +970,19 @@ impl ObjectExplorer {
                     Box::new(move |this, cx| this.refresh(&refresh_id, cx)),
                 ));
                 if let Some(saved) = saved {
+                    let current = saved.group.clone();
                     menu = menu.item(item(
                         "Edit connection",
                         Box::new(move |_, cx| {
-                            cx.emit(ExplorerEvent::EditConnection(saved.clone()));
+                            cx.emit(ExplorerEvent::EditConnection(Box::new(saved.clone())));
                         }),
                     ));
+                    let groups = connections::group_names(cx);
+                    let explorer = explorer.clone();
+                    let moving = delete_name.clone();
+                    menu = menu.submenu("Move to group", window, cx, move |submenu, _, _| {
+                        move_menu(submenu, &explorer, &moving, current.as_deref(), &groups)
+                    });
                 }
                 menu.item(item(
                     "Delete connection",
@@ -947,9 +1085,11 @@ impl ObjectExplorer {
                     RowContent::Loading
                     | RowContent::Empty
                     | RowContent::Detail
-                    | RowContent::Column(..) => cx.theme().muted_foreground,
+                    | RowContent::Column(..)
+                    | RowContent::Node(NodeId::ConnectionGroup(_)) => cx.theme().muted_foreground,
                     RowContent::Node(_) => cx.theme().foreground,
                 };
+                let is_group = matches!(&row.content, RowContent::Node(NodeId::ConnectionGroup(_)));
                 let base = h_flex()
                     .id(("explorer-row", index))
                     .w_full()
@@ -965,7 +1105,25 @@ impl ObjectExplorer {
                     })
                     .hover(|row| row.bg(cx.theme().list_hover))
                     .child(div().w(px(10.)).flex_shrink_0().child(chevron))
-                    .child(div().truncate().child(row.label.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .when(is_group, |label| label.font_weight(FontWeight::SEMIBOLD))
+                            .child(row.label.clone()),
+                    )
+                    .when(agents_may_use(&row.content, cx), |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .px_1()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Agents"),
+                        )
+                    })
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         this.on_row_click(index, event, cx);
                     }));
@@ -973,8 +1131,8 @@ impl ObjectExplorer {
                     RowContent::Node(id) => {
                         let id = id.clone();
                         let explorer = explorer.clone();
-                        base.context_menu(move |menu, _, cx| {
-                            Self::context_menu_for(&id, menu, &explorer, cx)
+                        base.context_menu(move |menu, window, cx| {
+                            Self::context_menu_for(&id, menu, &explorer, window, cx)
                         })
                         .into_any_element()
                     }
@@ -1123,6 +1281,172 @@ fn info_row(content: RowContent, depth: usize, label: impl Into<SharedString>) -
     }
 }
 
+/// Whether the row is a connection querent-cli may use for an agent.
+fn agents_may_use(content: &RowContent, cx: &App) -> bool {
+    let RowContent::Node(NodeId::Connection(name)) = content else {
+        return false;
+    };
+    connections::find(cx, name)
+        .is_some_and(|saved| saved.agent_access == sql_config::AgentAccess::ReadOnly)
+}
+
+/// A menu entry that runs `action` on the explorer.
+fn menu_item(
+    label: impl Into<SharedString>,
+    explorer: &WeakEntity<ObjectExplorer>,
+    action: MenuAction,
+) -> PopupMenuItem {
+    let explorer = explorer.clone();
+    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+        let updated = explorer.update(cx, |this, cx| action(this, cx));
+        if let Err(error) = updated {
+            tracing::debug!(%error, "explorer closed before the menu action");
+        }
+    })
+}
+
+/// "Move to group": each other group, a new one, and out of its group.
+fn move_menu(
+    mut menu: PopupMenu,
+    explorer: &WeakEntity<ObjectExplorer>,
+    connection: &SharedString,
+    current: Option<&str>,
+    groups: &[String],
+) -> PopupMenu {
+    let move_to = |group: Option<String>| -> MenuAction {
+        let connection = connection.clone();
+        Box::new(move |_, cx| {
+            connections::set_group(
+                cx,
+                |saved| saved.name == connection.as_ref(),
+                group.as_deref(),
+            );
+        })
+    };
+    for group in groups
+        .iter()
+        .filter(|group| Some(group.as_str()) != current)
+    {
+        menu = menu.item(menu_item(
+            group.clone(),
+            explorer,
+            move_to(Some(group.clone())),
+        ));
+    }
+    if groups.iter().any(|group| Some(group.as_str()) != current) {
+        menu = menu.separator();
+    }
+    let asking = connection.clone();
+    menu = menu.item(menu_item(
+        "New group…",
+        explorer,
+        Box::new(move |_, cx| cx.emit(ExplorerEvent::MoveToNewGroup(asking.clone()))),
+    ));
+    if current.is_some() {
+        menu = menu.item(menu_item("No group", explorer, move_to(None)));
+    }
+    menu
+}
+
+/// One entry at the top of the tree.
+#[derive(Debug, PartialEq, Eq)]
+enum TopRow<'a> {
+    Group {
+        name: &'a str,
+        expanded: bool,
+    },
+    /// `grouped`: inside a group's section, one level in.
+    Connection {
+        name: &'a str,
+        grouped: bool,
+    },
+}
+
+/// Connections with no group first, in saved order; then each group by name,
+/// with its connections in saved order unless it is closed. While filtering,
+/// every group shows open so the filter reaches what is inside.
+fn connection_rows<'a>(
+    connections: &'a [SavedConnection],
+    collapsed: &BTreeSet<String>,
+    filtering: bool,
+) -> Vec<TopRow<'a>> {
+    let mut rows: Vec<TopRow<'a>> = connections
+        .iter()
+        .filter(|saved| saved.group.is_none())
+        .map(|saved| TopRow::Connection {
+            name: &saved.name,
+            grouped: false,
+        })
+        .collect();
+    let mut groups: Vec<&str> = connections
+        .iter()
+        .filter_map(|saved| saved.group.as_deref())
+        .collect();
+    groups.sort_by(|left, right| sql_config::connections::by_name(left, right));
+    groups.dedup();
+    for group in groups {
+        let expanded = filtering || !collapsed.contains(group);
+        rows.push(TopRow::Group {
+            name: group,
+            expanded,
+        });
+        if expanded {
+            rows.extend(
+                connections
+                    .iter()
+                    .filter(|saved| saved.group.as_deref() == Some(group))
+                    .map(|saved| TopRow::Connection {
+                        name: &saved.name,
+                        grouped: true,
+                    }),
+            );
+        }
+    }
+    rows
+}
+
+/// What the tree loaded depends on: every field but the group. A hash, so the
+/// explorer keeps no second copy of the secrets. `None` when one cannot be
+/// written out, so the tree always reloads.
+fn loaded_hash(connections: &[SavedConnection]) -> Option<u64> {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for saved in connections {
+        let without_group = SavedConnection {
+            group: None,
+            ..saved.clone()
+        };
+        serde_json::to_string(&without_group)
+            .ok()?
+            .hash(&mut hasher);
+    }
+    Some(hasher.finish())
+}
+
+/// Drops closed groups no connection names any more; whether any went.
+fn prune_collapsed(collapsed: &mut BTreeSet<String>, groups: &[String]) -> bool {
+    let before = collapsed.len();
+    collapsed.retain(|group| groups.contains(group));
+    collapsed.len() != before
+}
+
+/// A closed group stays closed under its new name, unless that name is a
+/// group already: then the group it joins keeps its own state. Whether anything changed.
+fn rename_collapsed(
+    collapsed: &mut BTreeSet<String>,
+    old: &str,
+    new: &str,
+    existing: &[String],
+) -> bool {
+    if old == new || !collapsed.remove(old) {
+        return false;
+    }
+    if !existing.iter().any(|group| group == new) {
+        collapsed.insert(new.to_owned());
+    }
+    true
+}
+
 fn matches_filter(object: &CatalogObject, filter: &str) -> bool {
     filter.is_empty()
         || object.name.to_lowercase().contains(filter)
@@ -1134,6 +1458,87 @@ fn matches_filter(object: &CatalogObject, filter: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn saved(name: &str, group: Option<&str>) -> SavedConnection {
+        SavedConnection {
+            name: name.to_owned(),
+            group: group.map(str::to_owned),
+            environment: sql_config::Environment::Normal,
+            access: sql_config::Access::ReadWrite,
+            agent_access: sql_config::AgentAccess::Off,
+            settings: sql_db::ConnectionSettings::new(sql_db::DriverKind::Sqlite),
+        }
+    }
+
+    #[test]
+    fn ungrouped_connections_lead_then_groups_by_name_with_closed_ones_folded() {
+        let saved = [
+            saved("orders", Some("Prod")),
+            saved("scratch", None),
+            saved("staging", Some("dev")),
+            saved("billing", Some("Prod")),
+            saved("local", None),
+            saved("agent pg", Some("Agents")),
+        ];
+        let group = |name, expanded| TopRow::Group { name, expanded };
+        let grouped = |name| TopRow::Connection {
+            name,
+            grouped: true,
+        };
+        let ungrouped = |name| TopRow::Connection {
+            name,
+            grouped: false,
+        };
+        let collapsed = BTreeSet::from(["Prod".to_owned()]);
+        assert_eq!(
+            connection_rows(&saved, &collapsed, false),
+            [
+                ungrouped("scratch"),
+                ungrouped("local"),
+                group("Agents", true),
+                grouped("agent pg"),
+                group("dev", true),
+                grouped("staging"),
+                group("Prod", false),
+            ]
+        );
+        // A filter has to reach inside a closed group.
+        let filtering = connection_rows(&saved, &collapsed, true);
+        assert_eq!(filtering.len(), 9);
+        assert_eq!(
+            &filtering[6..],
+            [group("Prod", true), grouped("orders"), grouped("billing")]
+        );
+    }
+
+    #[test]
+    fn moving_a_connection_between_groups_keeps_what_the_tree_loaded() {
+        let before = [saved("orders", None)];
+        let after = [saved("orders", Some("Prod"))];
+        assert_eq!(loaded_hash(&before), loaded_hash(&after));
+        assert_ne!(loaded_hash(&before), loaded_hash(&[saved("orders2", None)]));
+    }
+
+    #[test]
+    fn closed_groups_follow_renames_and_vanish_with_their_group() {
+        let mut collapsed = BTreeSet::from(["Prod".to_owned(), "Old".to_owned()]);
+        assert!(prune_collapsed(&mut collapsed, &["Prod".to_owned()]));
+        assert_eq!(collapsed, BTreeSet::from(["Prod".to_owned()]));
+        assert!(!prune_collapsed(&mut collapsed, &["Prod".to_owned()]));
+        // Renamed to a new name, it stays closed.
+        assert!(rename_collapsed(
+            &mut collapsed,
+            "Prod",
+            "Live",
+            &["Prod".to_owned()]
+        ));
+        assert_eq!(collapsed, BTreeSet::from(["Live".to_owned()]));
+        // Merged into an open group, the open group's state wins.
+        let existing = ["Dev".to_owned(), "Live".to_owned()];
+        assert!(rename_collapsed(&mut collapsed, "Live", "Dev", &existing));
+        assert!(collapsed.is_empty());
+        assert!(!rename_collapsed(&mut collapsed, "Dev", "Other", &existing));
+    }
 
     #[test]
     fn filters_by_name_or_schema_and_name() {

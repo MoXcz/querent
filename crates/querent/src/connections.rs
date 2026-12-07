@@ -100,6 +100,29 @@ pub fn save(cx: &mut App, connection: SavedConnection, replacing: Option<&str>) 
     persist(cx);
 }
 
+/// Puts every connection `moves` picks in `group` (`None` for no group), with one save.
+pub fn set_group(cx: &mut App, moves: impl Fn(&SavedConnection) -> bool, group: Option<&str>) {
+    let group = saved_connections::group_name(group);
+    let changed = cx.update_global::<ConnectionStore, _>(|store, _| {
+        let mut changed = false;
+        for connection in store.connections.iter_mut().filter(|saved| moves(saved)) {
+            if connection.group != group {
+                connection.group.clone_from(&group);
+                changed = true;
+            }
+        }
+        changed
+    });
+    if changed {
+        persist(cx);
+    }
+}
+
+/// The groups the saved connections name, sorted.
+pub fn group_names(cx: &App) -> Vec<String> {
+    saved_connections::group_names(all(cx))
+}
+
 pub fn remove(cx: &mut App, name: &str) {
     cx.update_global::<ConnectionStore, _>(|store, _| {
         store.connections.retain(|saved| saved.name != name);

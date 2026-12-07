@@ -38,6 +38,7 @@ SQL Server and PostgreSQL both have "Trust the server certificate" for self-sign
 
 ## Form options
 
+- **Group** puts the connection in a section of the sidebar. Type a name, or click one of the existing groups under the field; empty means no group.
 - **Test connection** connects with the fields as they are and reports the result without saving.
 - **Production** shows a red PRODUCTION label in every tab that uses the connection.
 - **Read-only** makes the connection's tabs refuse a run that changes data. See below.
@@ -48,6 +49,16 @@ SQL Server and PostgreSQL both have "Trust the server certificate" for self-sign
 A tab refuses a run that contains a word that changes data, such as `insert`, `update`, `delete`, `into`, `exec`, `create` or `drop`. Words inside strings, comments and quoted names do not count. `select ... for update` and `select ... into` are refused too.
 
 Read-only guards against slips and is not a permission: a function that a `select` calls can still write. Where that matters, use a database login without write rights.
+
+## Groups
+
+A group is a named, collapsible section of the database sidebar, such as Prod, Dev, Clients or Agents. Connections with no group come first, then each group by name, each holding its connections in the order they were saved. A small **Agents** tag marks connections an agent may use, whatever their group.
+
+- Right-click a connection > **Move to group** to move it to another group, a new one, or out of its group.
+- Right-click a group > **Rename group…** or **Ungroup**. Renaming onto an existing group's name merges the two; ungrouping keeps the connections.
+- Closing a group only hides its connections: they stay connected and keep what they loaded. Which groups are closed is remembered across restarts. While the filter has text, every group shows open.
+
+A group is only the connections that name it, stored as `group` on each connection in `connections.toml`; a group with no connections left disappears.
 
 ## Connection strings
 

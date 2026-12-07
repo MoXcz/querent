@@ -4,11 +4,13 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::IndexPath;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement,
     ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Subscription, Task,
@@ -50,6 +52,10 @@ pub struct ConnectionForm {
     encryption_select: Entity<LabelSelect>,
     connection_string: Entity<InputState>,
     name: Entity<InputState>,
+    /// Empty for no group; a name no connection uses yet makes a new group.
+    group: Entity<InputState>,
+    /// The groups other connections use, offered under the group field.
+    known_groups: Vec<SharedString>,
     server: Entity<InputState>,
     port: Entity<InputState>,
     database: Entity<InputState>,
@@ -120,6 +126,11 @@ impl ConnectionForm {
                 cx,
             ),
             name: text("BI warehouse", window, cx),
+            group: text("none", window, cx),
+            known_groups: crate::connections::group_names(cx)
+                .into_iter()
+                .map(SharedString::from)
+                .collect(),
             server: text(r"host, or host\instance", window, cx),
             port: text("default", window, cx),
             database: text("database", window, cx),
@@ -139,6 +150,9 @@ impl ConnectionForm {
         };
         if let Some(saved) = editing {
             set_text(&form.name, &saved.name, window, cx);
+            if let Some(group) = &saved.group {
+                set_text(&form.group, group, window, cx);
+            }
         }
         form.fill(&settings, window, cx);
         form
@@ -238,11 +252,39 @@ impl ConnectionForm {
         }
         Ok(SavedConnection {
             name,
+            group: sql_config::connections::group_name(Some(&value(&self.group))),
             environment: self.environment,
             access: self.access,
             agent_access: self.agent_access,
             settings: self.settings(cx)?,
         })
+    }
+
+    /// The group field, and a button per existing group that fills it in.
+    fn render_group_field(&self, cx: &mut Context<Self>) -> AnyElement {
+        // A long list would push the rest of the form down; typing reaches the others.
+        let buttons = self
+            .known_groups
+            .iter()
+            .take(12)
+            .enumerate()
+            .map(|(index, group)| {
+                let name = group.clone();
+                Button::new(("group", index))
+                    .label(group.clone())
+                    .ghost()
+                    .xsmall()
+                    .on_click(cx.listener(move |form, _, window, cx| {
+                        set_text(&form.group, &name, window, cx);
+                    }))
+            });
+        v_flex()
+            .gap_1()
+            .child(Input::new(&self.group).cleanable(true))
+            .when(!self.known_groups.is_empty(), |field| {
+                field.child(h_flex().flex_wrap().gap_1().children(buttons))
+            })
+            .into_any_element()
     }
 
     /// How careful to be with the connection: production, read-only, and agents.
@@ -812,6 +854,7 @@ impl Render for ConnectionForm {
                     ),
             )
             .child(row("Name", Input::new(&self.name)))
+            .child(row("Group", self.render_group_field(cx)))
             .child(row("Driver", Select::new(&self.driver_select)))
             .child(server_row)
             .when(!file, |form| {
