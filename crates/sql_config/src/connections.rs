@@ -73,6 +73,9 @@ impl AgentAccess {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedConnection {
     pub name: String,
+    /// The sidebar section it sits in; a group is only the connections naming it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     #[serde(default, skip_serializing_if = "Environment::is_normal")]
     pub environment: Environment,
     #[serde(default, skip_serializing_if = "Access::is_read_write")]
@@ -127,6 +130,8 @@ struct ConnectionsFile {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StoredConnection {
     name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
     #[serde(default, skip_serializing_if = "Environment::is_normal")]
     environment: Environment,
     #[serde(default, skip_serializing_if = "Access::is_read_write")]
@@ -164,6 +169,7 @@ impl StoredConnection {
         };
         Ok(SavedConnection {
             name: self.name,
+            group: group_name(self.group.as_deref()),
             environment: self.environment,
             access: self.access,
             agent_access: self.agent_access,
@@ -176,6 +182,7 @@ impl From<SavedConnection> for StoredConnection {
     fn from(saved: SavedConnection) -> Self {
         Self {
             name: saved.name,
+            group: group_name(saved.group.as_deref()),
             environment: saved.environment,
             access: saved.access,
             agent_access: saved.agent_access,
@@ -183,6 +190,34 @@ impl From<SavedConnection> for StoredConnection {
             settings: Some(saved.settings),
         }
     }
+}
+
+/// `name` trimmed, or `None` when nothing is left: an empty group is no group.
+#[must_use]
+pub fn group_name(name: Option<&str>) -> Option<String> {
+    name.map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+/// The groups the connections name, each once, sorted without regard to case.
+#[must_use]
+pub fn group_names(connections: &[SavedConnection]) -> Vec<String> {
+    let mut names: Vec<String> = connections
+        .iter()
+        .filter_map(|connection| connection.group.clone())
+        .collect();
+    names.sort_by(|left, right| by_name(left, right));
+    names.dedup();
+    names
+}
+
+/// Case-insensitive, then exact, so `dev` and `Dev` stay apart but sit together.
+#[must_use]
+pub fn by_name(left: &str, right: &str) -> std::cmp::Ordering {
+    left.to_lowercase()
+        .cmp(&right.to_lowercase())
+        .then(left.cmp(right))
 }
 
 /// The key a connection's secret is stored under.
@@ -323,6 +358,7 @@ mod tests {
     fn file_round_trips() {
         let saved = SavedConnection {
             name: "BI warehouse".to_owned(),
+            group: None,
             environment: Environment::Production,
             access: Access::ReadOnly,
             agent_access: AgentAccess::ReadOnly,
@@ -344,10 +380,65 @@ mod tests {
         assert!(text.contains("environment = \"production\""));
         assert!(text.contains("\naccess = \"read_only\""));
         assert!(text.contains("agent_access = \"read_only\""));
+        assert!(!text.contains("group"));
         let parsed: ConnectionsFile = toml::from_str(&text).unwrap();
         let (loaded, unreadable) = split(parsed.connections);
         assert_eq!(loaded, vec![saved]);
         assert!(unreadable.is_empty());
+    }
+
+    #[test]
+    fn a_group_survives_a_save_and_a_file_without_one_still_loads() {
+        let text = r#"
+[[connection]]
+name = "Orders"
+group = "  Prod "
+
+[connection.settings]
+driver = "sqlite"
+server = "/tmp/orders.db"
+
+[connection.settings.authentication]
+method = "none"
+
+[[connection]]
+name = "Scratch"
+group = ""
+
+[connection.settings]
+driver = "sqlite"
+server = "/tmp/scratch.db"
+
+[connection.settings.authentication]
+method = "none"
+
+[[connection]]
+name = "Old"
+group = "Prod"
+connection_string = "Server=h;Authentication=ActiveDirectoryPassword"
+"#;
+        let parsed: ConnectionsFile = toml::from_str(text).unwrap();
+        let (saved, unreadable) = split(parsed.connections);
+        assert_eq!(saved[0].group.as_deref(), Some("Prod"));
+        assert_eq!(saved[1].group, None);
+        assert_eq!(group_names(&saved), ["Prod"]);
+        let written = toml::to_string_pretty(&ConnectionsFile {
+            connections: saved
+                .iter()
+                .cloned()
+                .map(StoredConnection::from)
+                .chain(unreadable)
+                .collect(),
+        })
+        .unwrap();
+        assert_eq!(written.matches("group = \"Prod\"").count(), 2);
+        let (again, kept) = split(
+            toml::from_str::<ConnectionsFile>(&written)
+                .unwrap()
+                .connections,
+        );
+        assert_eq!(again, saved);
+        assert_eq!(kept.len(), 1);
     }
 
     #[test]
