@@ -2,6 +2,19 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
+## 0.12.0
+
+### Agents
+
+- `querent-cli open` hands the running Querent window SQL for a new tab, with `-c` and `--database`, or files to open; `--run` also runs the SQL there, on a connection with Agents ticked and only with reading SQL. The command prints the new tab's id.
+- `querent-cli open --state` prints the window's tabs, and for tabs on a connection with Agents ticked, their SQL and the first 20 rows of their result. `--active` keeps the tab in front.
+- The window listens on `127.0.0.1` only, behind a random token in an owner-only `endpoint.json` in the config folder. With no window running, `open` exits 1 with the new kind `not_running`.
+- The agent skill carries the dashboard syntax in `skills/querent/references/`, so the folder works on its own.
+
+### Dashboards
+
+- A card's number longer than 12 characters shows as millions, billions or trillions (`$3.75B`) instead of wrapping.
+
 ## 0.11.0
 
 ### Dashboards
