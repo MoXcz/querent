@@ -21,6 +21,10 @@ const MAX_REQUEST_BYTES: u64 = 16 * 1024 * 1024;
 const READ_DEADLINE: Duration = Duration::from_secs(10);
 /// How long the window gets to answer; a request past it is dropped unanswered.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+/// What is read and dropped after answering, so closing does not reset the
+/// connection before the client reads the answer (Windows does on unread bytes).
+const MAX_DRAINED_BYTES: u64 = 64 * 1024;
+const DRAIN_DEADLINE: Duration = Duration::from_secs(1);
 /// Clients served at once; more are dropped, and the command reports the window busy.
 const MAX_CLIENTS: usize = 8;
 
@@ -215,7 +219,16 @@ fn answer(
         )
     };
     writeln!(stream, "{reply}")?;
-    stream.flush()
+    stream.flush()?;
+    stream.shutdown(std::net::Shutdown::Write).ok();
+    let mut rest = Deadline {
+        stream: &stream,
+        deadline: Instant::now() + DRAIN_DEADLINE,
+    }
+    .take(MAX_DRAINED_BYTES);
+    // The client may already have hung up; either way the answer is sent.
+    std::io::copy(&mut rest, &mut std::io::sink()).ok();
+    Ok(())
 }
 
 fn ask_window(request: Request, sender: &tokio::sync::mpsc::UnboundedSender<Asked>) -> Json {

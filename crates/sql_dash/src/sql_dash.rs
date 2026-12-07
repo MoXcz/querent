@@ -72,6 +72,8 @@ mod tests {
     #[test]
     fn the_skill_reference_example_checks_clean() {
         let reference = include_str!("../../../skills/querent/references/dashboards.md");
+        // Windows checkouts turn line breaks into CRLF.
+        let reference = reference.replace("\r\n", "\n");
         let example = reference
             .split("```text\n")
             .nth(1)
