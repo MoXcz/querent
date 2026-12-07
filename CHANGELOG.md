@@ -2,6 +2,13 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
+## 0.12.2
+
+### Database explorer
+
+- With By schema on, the tree shows database, then schema, then that schema's Tables, Views, Stored Procedures and Functions, so one schema's tables and views sit together. Kinds a schema has none of are left out. Flat is unchanged.
+- While filtering, the folders holding a match open by themselves.
+
 ## 0.12.1
 
 ### Dashboards
