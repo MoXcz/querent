@@ -60,4 +60,4 @@ Secrets come from the keychain or `secrets.toml`, as in the app; `connections` n
 
 ## Agent skill
 
-[`skills/querent/SKILL.md`](../skills/querent/SKILL.md) tells an agent how to use the CLI. Copy the folder into the agent's skills folder, such as `~/.claude/skills/` or `~/.agents/skills/`.
+[`skills/querent/SKILL.md`](../skills/querent/SKILL.md) tells an agent how to use the CLI and write dashboards; `references/` holds the `.dash` syntax. Copy the whole folder into the agent's skills folder, such as `~/.claude/skills/` or `~/.agents/skills/`.

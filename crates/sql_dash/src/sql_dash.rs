@@ -70,6 +70,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_skill_reference_example_checks_clean() {
+        let reference = include_str!("../../../skills/querent/references/dashboards.md");
+        let example = reference
+            .split("```text\n")
+            .nth(1)
+            .and_then(|rest| rest.split("```").next())
+            .unwrap();
+        assert!(example.starts_with("dashboard {"));
+        let checked = load(example);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        assert!(checked.dashboard.is_some());
+    }
+
+    #[test]
     fn a_snippet_reads_back_as_the_same_plot() {
         let panel = Panel {
             name: "chart".into(),
