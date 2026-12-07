@@ -41,7 +41,7 @@ querent-cli open -c warehouse --sql "select top 10 * from sales.orders" --run
 querent-cli open --state
 ```
 
-`query` returns `columns` with their types, `rows`, `row_count`, `truncated` (the server had more rows than `--limit`, default 100) and `elapsed_ms`. `--timeout SECONDS` (default 60) and Ctrl+C cancel the query on the server.
+`connections` lists each saved connection with its `group` (the user's sidebar section, or `null`), `driver`, `environment` and `agent_access`; only `read_only` ones take the other commands, in whatever group. `query` returns `columns` with their types, `rows`, `row_count`, `truncated` (the server had more rows than `--limit`, default 100) and `elapsed_ms`. `--timeout SECONDS` (default 60) and Ctrl+C cancel the query on the server.
 
 `profile` looks the table up in the catalog, then computes on the server each column's `count`, `nulls`, `distinct`, `min`, `max` and, for numbers, `quartiles` (`p25`, `p50`, `p75`). `explain` checks the statement as `query` does and returns the plan as a tree of `{operator, object, detail, cost, rows, children}`; with the default estimated plan nothing runs. SQLite and Snowflake estimate no cost or rows. `--plan actual` runs the statement and adds `actual_rows` and `actual_ms` to each step, on SQL Server, Fabric and PostgreSQL. `check FILE` validates a [dashboard](dashboards.md) file without a database; `--run` also runs its queries, read-only, on connections with agent access, and checks each plot's columns. A file with errors exits 1 with kind `invalid_dashboard` and a `diagnostics` list of `{severity, line, message}`. `--help` on each command lists its options and output.
 

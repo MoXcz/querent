@@ -47,9 +47,10 @@ settings in Querent; marking it Production turns that off.
 const CONNECTIONS_HELP: &str = "\
 Usage: querent-cli connections
 
-Output: {connections: [{name, driver, environment, agent_access,
-read_only_enforced, note?}]}. agent_access is off or read_only; only
-read_only connections take schema and query. read_only_enforced is true
+Output: {connections: [{name, group, driver, environment, agent_access,
+read_only_enforced, note?}]}. group is the sidebar section the user put it
+in, or null. agent_access is off or read_only; only read_only connections
+take schema and query, whatever their group. read_only_enforced is true
 where the server refuses writes (PostgreSQL, SQLite); elsewhere only the
 statement check stands, and note says to use a login without write rights.
 ";

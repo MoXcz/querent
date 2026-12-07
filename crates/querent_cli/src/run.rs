@@ -81,11 +81,16 @@ pub fn enforces_read_only(driver: DriverKind) -> bool {
 
 /// `connections`: each saved connection and whether an agent may use it.
 pub fn list_connections() -> Result<String, CliError> {
-    let listed: Vec<Json> = saved_connections()?
+    Ok(connections_json(&saved_connections()?).to_string())
+}
+
+fn connections_json(saved: &[SavedConnection]) -> Json {
+    let listed: Vec<Json> = saved
         .iter()
         .map(|saved| {
             let mut entry = json!({
                 "name": saved.name,
+                "group": saved.group,
                 "driver": saved.settings.driver,
                 "environment": saved.environment,
                 "agent_access": saved.agent_access,
@@ -99,7 +104,7 @@ pub fn list_connections() -> Result<String, CliError> {
             entry
         })
         .collect();
-    Ok(json!({ "connections": listed }).to_string())
+    json!({ "connections": listed })
 }
 
 pub fn run(request: Request) -> Result<String, CliError> {
@@ -693,5 +698,36 @@ mod tests {
                 .collect::<Vec<_>>(),
             [DriverKind::Postgres, DriverKind::Sqlite]
         );
+    }
+
+    #[test]
+    fn connections_list_their_group_and_agent_access() {
+        let connection = |name: &str, group: Option<&str>, driver, agent_access| SavedConnection {
+            name: name.to_owned(),
+            group: group.map(str::to_owned),
+            environment: sql_config::Environment::Normal,
+            access: sql_config::Access::ReadWrite,
+            agent_access,
+            settings: sql_db::ConnectionSettings::new(driver),
+        };
+        let json = connections_json(&[
+            connection(
+                "pg",
+                Some("Agents"),
+                DriverKind::Postgres,
+                AgentAccess::ReadOnly,
+            ),
+            connection("dw", None, DriverKind::SqlServer, AgentAccess::Off),
+        ]);
+        let listed = json["connections"].as_array().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0]["group"], "Agents");
+        assert_eq!(listed[0]["agent_access"], "read_only");
+        assert_eq!(listed[0]["read_only_enforced"], true);
+        assert!(listed[0].get("note").is_none());
+        assert_eq!(listed[1]["group"], Json::Null);
+        assert_eq!(listed[1]["agent_access"], "off");
+        assert_eq!(listed[1]["read_only_enforced"], false);
+        assert!(listed[1]["note"].is_string());
     }
 }

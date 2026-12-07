@@ -12,7 +12,7 @@ Use the real `querent-cli` binary. Never pretend a query ran, and never connect 
 ## Workflow
 
 1. Run `querent-cli --version`. If it is missing, say so and ask the user to install it from Querent ("Install querent-cli" in the command palette or Settings > Updates).
-2. `querent-cli connections` lists the saved connections: `name`, `driver`, `environment`, `agent_access`. Only `read_only` ones can be used. Do not ask for passwords or connection strings; the CLI reads the saved ones.
+2. `querent-cli connections` lists the saved connections: `name`, `group` (the user's sidebar section, or null), `driver`, `environment`, `agent_access`. Only `read_only` ones can be used, in any group; the group only tells you how the user files them. Do not ask for passwords or connection strings; the CLI reads the saved ones.
 3. `querent-cli schema -c NAME` lists tables and views with their columns, or only their names when there are many (`detail: "summary"`); then `--table SCHEMA.TABLE` gives one table whole. A connection with no database lists `databases`; pass `--database DB`. Do not guess column names or types.
 4. Preview a few rows: `querent-cli query -c NAME --sql "SELECT ..." --limit 20`. Use the dialect of the `driver` (`TOP` on SQL Server and Fabric, `LIMIT` elsewhere). To learn what a table holds before writing filters, `querent-cli profile -c NAME --table SCHEMA.TABLE` gives each column's count, nulls, distinct values, range and quartiles, computed on the server.
 5. Write one statement that only reads. Compute totals and counts in SQL, not by adding up preview rows.
