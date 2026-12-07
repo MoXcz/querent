@@ -809,7 +809,12 @@ impl DashboardView {
             (_, Some(QueryState::Done { .. })) => match self.charts.get(&panel.name) {
                 Some(Ok(data)) => {
                     let on_pick = self.pick_handler(panel, cx);
-                    render_data(data, on_pick, cx)
+                    render_data(
+                        ElementId::Name(format!("dash-plot-{}", panel.name).into()),
+                        data,
+                        on_pick,
+                        cx,
+                    )
                 }
                 Some(Err(message)) => div()
                     .text_sm()

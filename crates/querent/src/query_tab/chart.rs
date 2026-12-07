@@ -8,8 +8,8 @@ use gpui_kit::component::chart::PieChart;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, FontWeight, Hsla, IntoElement, ParentElement as _,
-    SharedString, Styled as _, Task, WeakEntity, Window, div, px,
+    AnyElement, App, ClipboardItem, Context, ElementId, FontWeight, Hsla, IntoElement,
+    ParentElement as _, SharedString, Styled as _, Task, WeakEntity, Window, div, px,
 };
 use sql_db::ResultSet;
 
@@ -122,7 +122,7 @@ impl QueryTab {
         let body = match &self.chart.chart {
             None => message("Drawing…", cx),
             Some(Err(reason)) => message(reason, cx),
-            Some(Ok(data)) => render_data(data, None, cx),
+            Some(Ok(data)) => render_data("result-chart".into(), data, None, cx),
         };
         v_flex()
             .size_full()
@@ -490,7 +490,9 @@ fn spec_menu(
 }
 
 /// The chart with its title, notes and key; `on_pick` hears clicks on its points.
+/// `id` keeps each plot's hover apart when a window shows several.
 pub(crate) fn render_data(
+    id: ElementId,
     data: &Arc<ChartData>,
     on_pick: Option<PickHandler>,
     cx: &App,
@@ -509,7 +511,7 @@ pub(crate) fn render_data(
         } else {
             Vec::new()
         };
-        let plot = SeriesPlot::new("result-chart", data.clone())
+        let plot = SeriesPlot::new(id, data.clone())
             .on_pick(on_pick)
             .into_any_element();
         (plot, legend)
