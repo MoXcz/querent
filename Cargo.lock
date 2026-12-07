@@ -7001,7 +7001,7 @@ checksum = "5a651516ddc9168ebd67b24afd085a718be02f8858fe406591b013d101ce2f40"
 
 [[package]]
 name = "querent"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "anyhow",
  "directories",
@@ -7037,7 +7037,7 @@ dependencies = [
 
 [[package]]
 name = "querent-cli"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "serde_json",
  "sql_config",
@@ -8521,7 +8521,7 @@ dependencies = [
 
 [[package]]
 name = "sql_config"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "anyhow",
  "directories",
@@ -8536,7 +8536,7 @@ dependencies = [
 
 [[package]]
 name = "sql_dash"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "rusqlite",
  "sql_db",
@@ -8548,7 +8548,7 @@ dependencies = [
 
 [[package]]
 name = "sql_db"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "anyhow",
  "azure_core",
@@ -8580,7 +8580,7 @@ dependencies = [
 
 [[package]]
 name = "sql_dbt"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "regex",
  "serde",
@@ -8590,7 +8590,7 @@ dependencies = [
 
 [[package]]
 name = "sql_iceberg"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -8606,7 +8606,7 @@ dependencies = [
 
 [[package]]
 name = "sql_lsp"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "lsp-types",
  "serde",
@@ -8618,7 +8618,7 @@ dependencies = [
 
 [[package]]
 name = "sql_text"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "serde",
  "sqlformat",
