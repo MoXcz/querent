@@ -112,7 +112,11 @@ pub fn page(
         }
         writeln!(html, "</section>").ok();
     }
-    writeln!(html, "</main>\n</body>\n</html>").ok();
+    writeln!(
+        html,
+        "</main>\n<div id=\"tip\"></div>\n<script>{SCRIPT}</script>\n</body>\n</html>"
+    )
+    .ok();
     html
 }
 
@@ -140,6 +144,10 @@ th { color: var(--muted); font-weight: 500; border-top: 0; }
 .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
 svg { display: block; width: 100%; height: auto; max-height: 340px; }
 svg text { fill: var(--muted); font-size: 11px; }
+[data-tip]:hover { opacity: 0.8; }
+.hit { fill-opacity: 0; }
+.hit:hover { fill-opacity: 1; opacity: 1; }
+#tip { position: fixed; display: none; pointer-events: none; z-index: 10; background: #222; border: 1px solid var(--border); border-radius: 4px; padding: 4px 8px; font-size: 12px; white-space: pre; }
 @media (max-width: 720px) { main { grid-template-columns: 1fr; } .panel { grid-column: auto !important; } }
 ";
 
@@ -448,8 +456,16 @@ fn bars(chart: &ChartData, axes: &Axes, body: &mut String) {
             let Some(value) = value else { continue };
             let left = axes.x(index, point.position) - width * count / 2. + slot as f64 * width;
             let (top, height) = (axes.y(*value).min(zero), (axes.y(*value) - zero).abs());
-            write!(body, "<rect x=\"{left:.1}\" y=\"{top:.1}\" width=\"{:.1}\" height=\"{height:.1}\" fill=\"{}\"><title>{}: {value}</title></rect>", (width - 1.).max(1.), color(slot), escape(&point.label)).ok();
+            write!(body, "<rect x=\"{left:.1}\" y=\"{top:.1}\" width=\"{:.1}\" height=\"{height:.1}\" fill=\"{}\"><title>{}{}: {value}</title></rect>", (width - 1.).max(1.), color(slot), escape(&point.label), series_suffix(chart, slot)).ok();
         }
+    }
+}
+
+/// ` · web` when the chart has several series, to say which bar the value is.
+fn series_suffix(chart: &ChartData, slot: usize) -> String {
+    match chart.series.get(slot) {
+        Some(name) if chart.series.len() > 1 => format!(" · {}", escape(name)),
+        Some(_) | None => String::new(),
     }
 }
 
@@ -474,10 +490,29 @@ fn stacks(chart: &ChartData, axes: &Axes, body: &mut String) {
                 axes.y(end).min(axes.y(start)),
                 (axes.y(end) - axes.y(start)).abs(),
             );
-            write!(body, "<rect x=\"{:.1}\" y=\"{top:.1}\" width=\"{:.1}\" height=\"{height:.1}\" fill=\"{}\"><title>{}: {value}</title></rect>", axes.x(index, point.position) - width / 2., width.max(1.), color(slot), escape(&point.label)).ok();
+            write!(body, "<rect x=\"{:.1}\" y=\"{top:.1}\" width=\"{:.1}\" height=\"{height:.1}\" fill=\"{}\"><title>{}{}: {value}</title></rect>", axes.x(index, point.position) - width / 2., width.max(1.), color(slot), escape(&point.label), series_suffix(chart, slot)).ok();
         }
     }
 }
+
+/// Shows each shape's `<title>` at once beside the pointer, rather than the browser's late plain one.
+const SCRIPT: &str = "
+const tip = document.getElementById('tip');
+document.querySelectorAll('svg title').forEach((title) => {
+  title.parentElement.dataset.tip = title.textContent;
+  title.remove();
+});
+document.addEventListener('mousemove', (event) => {
+  const shape = event.target.closest('[data-tip]');
+  if (!shape) { tip.style.display = 'none'; return; }
+  tip.textContent = shape.dataset.tip;
+  tip.style.display = 'block';
+  const left = event.clientX + 12, top = event.clientY + 12;
+  tip.style.left = Math.min(left, innerWidth - tip.offsetWidth - 4) + 'px';
+  tip.style.top = (top + tip.offsetHeight > innerHeight ? event.clientY - tip.offsetHeight - 8 : top) + 'px';
+});
+document.documentElement.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+";
 
 fn lines(chart: &ChartData, axes: &Axes, body: &mut String) {
     let zero = axes.zero();
@@ -506,6 +541,14 @@ fn lines(chart: &ChartData, axes: &Axes, body: &mut String) {
             color(slot)
         )
         .ok();
+    }
+    // A dot per value, shown under the pointer, so a line has something to hover.
+    let series = |slot: usize| chart.series.get(slot).map_or_default(|name| escape(name));
+    for (index, point) in chart.points.iter().enumerate() {
+        for (slot, value) in point.values.iter().enumerate() {
+            let Some(value) = value else { continue };
+            write!(body, "<circle class=\"hit\" cx=\"{:.1}\" cy=\"{:.1}\" r=\"5\" fill=\"{}\"><title>{} · {}: {value}</title></circle>", axes.x(index, point.position), axes.y(*value), color(slot), escape(&point.label), series(slot)).ok();
+        }
     }
 }
 
@@ -618,7 +661,15 @@ mod tests {
             assert!(svg.contains("Revenue &lt;by&gt; day"), "{kind:?}");
             assert!(svg.contains("Mon"), "{kind:?}");
             assert!(!svg.contains("NaN"), "{kind:?}");
+            // Every kind has something under the pointer with a tooltip.
+            assert!(svg.contains("</title>"), "{kind:?}");
         }
+        assert!(svg(&chart(ChartKind::Line)).contains("class=\"hit\""));
+        let mut hostile = chart(ChartKind::Bar);
+        hostile.series[0] = "<script>x</script>".into();
+        let drawn = svg(&hostile);
+        assert!(drawn.contains("· &lt;script&gt;x&lt;/script&gt;"));
+        assert!(!drawn.contains("<script>"));
         assert_eq!(ticks(0., 9.), [0., 2., 4., 6., 8., 10.]);
     }
 
@@ -650,5 +701,6 @@ mod tests {
         assert!(html.contains("<td>7</td>"));
         assert!(html.contains("<svg"));
         assert!(html.contains("f = web"));
+        assert!(html.contains("<div id=\"tip\">"));
     }
 }
