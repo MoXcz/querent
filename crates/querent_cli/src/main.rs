@@ -3,6 +3,7 @@
 
 mod check;
 mod error;
+mod open;
 mod output;
 mod run;
 
@@ -27,13 +28,15 @@ Usage:
   querent-cli profile -c NAME --table TABLE  Each column's counts, range and quartiles
   querent-cli check FILE [--run]             Problems in a .dash dashboard file
   querent-cli explain -c NAME --sql SQL      A plan (--plan estimated|actual) of one reading statement
+  querent-cli open [--sql SQL] [PATH ...]    Show SQL or files in the running Querent window
+  querent-cli open --state                   What the Querent window shows
   querent-cli --version
 
 Run `querent-cli <command> --help` for its options. Output is one JSON
 object on stdout. An error is {\"error\": {kind, message, hint?}} on stderr.
 
 Exit codes: 0 done; 1 failed (kinds config, auth, connect, sql,
-connection_lost, io, invalid_dashboard); 2 a mistake in the call (argument, unknown_connection,
+connection_lost, io, invalid_dashboard, not_running); 2 a mistake in the call (argument, unknown_connection,
 unknown_table); 3 refused (agent_access_off, not_read_only); 4 timeout;
 130 Ctrl+C. A timeout and Ctrl+C cancel the query on the server.
 
@@ -149,6 +152,39 @@ is 1 and stderr holds {error: {kind: invalid_dashboard, message, hint,
 diagnostics}}.
 ";
 
+const OPEN_HELP: &str = "\
+Usage: querent-cli open [--sql SQL | --sql-file FILE] [-c NAME] [--database DB] [--run] [PATH ...]
+       querent-cli open --state [--active]
+
+Hands the Querent window that is running SQL for a new tab, on connection
+NAME (default: the connection of the tab in front), and opens each PATH as
+the window's Open does: a .sql file in a tab, a .dash file as a dashboard, a
+folder in the file tree. The user sees it and carries on from there.
+
+--run also runs the SQL in the tab. It needs -c with a connection whose
+agent_access is read_only, and one statement that only reads and calls only
+functions the check knows, since the tab's session is not read-only;
+otherwise agent_access_off or not_read_only (exit 3) and nothing opens.
+A .dash PATH runs its queries as it opens, so each connection it uses needs
+agent access too.
+
+Output: {delivered: true, tab_id}; tab_id is null when no SQL was sent.
+Delivered means the window has it: read --state for how a run went.
+
+--state opens nothing and prints what the window shows: {schema_version,
+active_tab, tabs: [{id, title, path, connection, database, modified, sql?,
+result?, withheld?}]}. sql and result are there only for tabs on a
+connection with agent access; others have withheld: true, and so does a
+result that ran on a connection without it. result is
+{status: idle|running|done|failed|cancelled, elapsed_ms, error?, line?,
+result_sets?, shown_result_set?, rows_affected?, columns?, rows?,
+row_count?, truncated?}: the result set the tab shows, its first 20 rows,
+each cell cut at 1,000 characters. --active keeps only the tab in front.
+
+Exit 1 with kind not_running when no window is up, timeout (exit 4) when it
+does not answer in time; then nothing was opened.
+";
+
 const DEFAULT_LIMIT: usize = 100;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -204,7 +240,9 @@ fn dispatch(arguments: &[String]) -> Result<String, CliError> {
         "profile" if wants_help => Ok(PROFILE_HELP.trim_end().to_owned()),
         "explain" if wants_help => Ok(EXPLAIN_HELP.trim_end().to_owned()),
         "check" if wants_help => Ok(CHECK_HELP.trim_end().to_owned()),
+        "open" if wants_help => Ok(OPEN_HELP.trim_end().to_owned()),
         "check" => check_command(rest),
+        "open" => open::send(&open_request(rest)?),
         "connections" => {
             Flags::parse(rest, &[], "connections")?;
             run::list_connections()
@@ -307,6 +345,55 @@ fn check_command(arguments: &[String]) -> Result<String, CliError> {
         CliError::argument("check needs a file").with_hint("querent-cli check dashboard.dash")
     })?;
     check::check(&file, run_queries, timeout)
+}
+
+/// `open`'s flags, switches and paths, which `Flags` does not take.
+fn open_request(arguments: &[String]) -> Result<sql_config::handoff::Request, CliError> {
+    use sql_config::handoff::{OpenRequest, Request};
+    let mut open = OpenRequest::default();
+    let (mut state, mut active) = (false, false);
+    let mut arguments = arguments.iter();
+    let value = |flag: &str, arguments: &mut std::slice::Iter<'_, String>| {
+        arguments
+            .next()
+            .cloned()
+            .ok_or_else(|| CliError::argument(format!("{flag} needs a value")))
+    };
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "--state" => state = true,
+            "--active" => active = true,
+            "--run" => open.run = true,
+            "-c" | "--connection" => open.connection = Some(value(argument, &mut arguments)?),
+            "--database" => open.database = Some(value(argument, &mut arguments)?),
+            "--sql" | "--sql-file" if open.sql.is_some() => {
+                return Err(CliError::argument("give --sql or --sql-file once"));
+            }
+            "--sql" => open.sql = Some(value(argument, &mut arguments)?),
+            "--sql-file" => open.sql = Some(read_sql_file(&value(argument, &mut arguments)?)?),
+            flag if flag.starts_with('-') => {
+                return Err(CliError::argument(format!("unexpected argument {flag:?}"))
+                    .with_hint("Run querent-cli open --help"));
+            }
+            path => open.paths.push(std::path::absolute(path)?),
+        }
+    }
+    if state {
+        if open != OpenRequest::default() {
+            return Err(CliError::argument(
+                "--state opens nothing; give it alone or with --active",
+            ));
+        }
+        return Ok(Request::State { active });
+    }
+    if active {
+        return Err(CliError::argument("--active goes with --state"));
+    }
+    if open.sql.is_none() && open.paths.is_empty() {
+        return Err(CliError::argument("open needs --sql, --sql-file or a path")
+            .with_hint("querent-cli open --sql \"select 1\" -c NAME"));
+    }
+    Ok(Request::Open(open))
 }
 
 fn read_sql_file(path: &str) -> Result<String, CliError> {

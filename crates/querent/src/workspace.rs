@@ -131,6 +131,8 @@ pub struct Workspace {
     close_confirmed: bool,
     _sign_in_prompts: Option<Task<()>>,
     _startup_notices: Task<()>,
+    /// Answers `querent-cli open`; dropping it removes the endpoint file.
+    agents: Option<(crate::handoff::Listening, Task<()>)>,
 }
 
 impl Workspace {
@@ -173,10 +175,7 @@ impl Workspace {
             open_folder_task: None,
             // The status line shows the active tab's language server.
             _servers_observation: cx.observe_global::<LspServers>(|_, cx| cx.notify()),
-            _quit_subscription: cx.on_app_quit(|workspace, cx| {
-                workspace.prepare_to_close(cx);
-                async {}
-            }),
+            _quit_subscription: cx.on_app_quit(Self::on_quit),
             session_save: None,
             last_saved: None,
             closed_tabs: Vec::new(),
@@ -192,8 +191,10 @@ impl Workspace {
             close_confirmed: false,
             _sign_in_prompts: crate::sign_in::show_prompts(window, cx),
             _startup_notices: Self::show_startup_notices(window, cx),
+            agents: None,
         };
         crate::updater::check_on_start(window, cx);
+        workspace.listen_for_agents(window, cx);
         // Closing the last window may drop the workspace before quit hooks run.
         let closing = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -743,11 +744,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (dashboards, paths): (Vec<PathBuf>, Vec<PathBuf>) =
-            paths.into_iter().partition(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("dash"))
-            });
+        let (dashboards, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths
+            .into_iter()
+            .partition(|path| crate::dashboard::is_dashboard(path));
         for path in dashboards {
             crate::dashboard::open(crate::dashboard::DashSource::File(path), cx);
         }
@@ -1228,6 +1227,12 @@ impl Workspace {
                 })
         });
         false
+    }
+
+    fn on_quit(&mut self, cx: &mut Context<Self>) -> std::future::Ready<()> {
+        self.prepare_to_close(cx);
+        self.agents = None;
+        std::future::ready(())
     }
 
     fn prepare_to_close(&self, cx: &App) {
@@ -1851,6 +1856,8 @@ fn history_item(entry: &HistoryEntry, now: u64) -> CommandItem {
                 )
         })
 }
+
+mod agents;
 
 #[cfg(test)]
 mod tests {

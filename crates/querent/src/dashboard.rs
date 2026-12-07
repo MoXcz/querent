@@ -113,6 +113,12 @@ pub struct DashboardView {
     _watch_task: Option<Task<()>>,
 }
 
+/// Whether `path` names a dashboard file, whatever the case of its extension.
+pub(crate) fn is_dashboard(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("dash"))
+}
+
 /// Opens `source` in a window of its own.
 pub fn open(source: DashSource, cx: &mut App) {
     let options = crate::window_options(1200., 860., cx);

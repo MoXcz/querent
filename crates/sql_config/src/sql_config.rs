@@ -3,6 +3,7 @@
 
 pub mod connections;
 pub mod files;
+pub mod handoff;
 pub mod secrets;
 pub mod settings;
 

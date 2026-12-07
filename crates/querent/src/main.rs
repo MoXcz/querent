@@ -16,6 +16,7 @@ mod dbt_explorer;
 mod file_explorer;
 mod find_in_folder;
 mod folders;
+mod handoff;
 mod history;
 mod iceberg_explorer;
 mod lsp_servers;

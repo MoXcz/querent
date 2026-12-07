@@ -44,6 +44,7 @@ use crate::tokio_bridge;
 mod analysis;
 pub(crate) mod chart;
 mod files;
+mod handoff;
 pub use files::{FileText, read_sql_file};
 mod language;
 mod results;

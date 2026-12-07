@@ -32,6 +32,8 @@ pub enum ErrorKind {
     Io,
     /// A dashboard file has errors; `diagnostics` lists them.
     InvalidDashboard,
+    /// `open` found no Querent window to talk to.
+    NotRunning,
 }
 
 impl ErrorKind {
@@ -51,7 +53,31 @@ impl ErrorKind {
             Self::Interrupted => "interrupted",
             Self::Io => "io",
             Self::InvalidDashboard => "invalid_dashboard",
+            Self::NotRunning => "not_running",
         }
+    }
+
+    const ALL: [Self; 15] = [
+        Self::Argument,
+        Self::UnknownConnection,
+        Self::UnknownTable,
+        Self::Config,
+        Self::AgentAccessOff,
+        Self::NotReadOnly,
+        Self::Auth,
+        Self::Connect,
+        Self::Sql,
+        Self::ConnectionLost,
+        Self::Timeout,
+        Self::Interrupted,
+        Self::Io,
+        Self::InvalidDashboard,
+        Self::NotRunning,
+    ];
+
+    /// The kind named `name`, as the Querent window reports it.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
 
     /// 2 for a mistake in the call, 3 for a refusal, 4 for a timeout, 130
@@ -68,7 +94,8 @@ impl ErrorKind {
             | Self::Sql
             | Self::ConnectionLost
             | Self::Io
-            | Self::InvalidDashboard => 1,
+            | Self::InvalidDashboard
+            | Self::NotRunning => 1,
         }
     }
 }
@@ -136,7 +163,8 @@ impl CliError {
             | ErrorKind::Timeout
             | ErrorKind::Interrupted
             | ErrorKind::Io
-            | ErrorKind::InvalidDashboard => error,
+            | ErrorKind::InvalidDashboard
+            | ErrorKind::NotRunning => error,
         }
     }
 

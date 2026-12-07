@@ -119,6 +119,10 @@ impl QueryTab {
         self.file.modified
     }
 
+    pub(super) fn file_path(&self) -> Option<&Path> {
+        self.file.path.as_deref()
+    }
+
     /// `report.sql`, with `*` while the tab differs from the file.
     pub(super) fn file_title(&self) -> Option<SharedString> {
         let name = self.file.path.as_deref()?.file_name()?.to_string_lossy();

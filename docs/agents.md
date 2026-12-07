@@ -37,11 +37,19 @@ querent-cli query -c warehouse --sql-file report.sql --format md
 querent-cli profile -c warehouse --table sales.orders
 querent-cli explain -c warehouse --sql "select * from sales.orders where id = 7"
 querent-cli check reports/orders.dash --run
+querent-cli open -c warehouse --sql "select top 10 * from sales.orders" --run
+querent-cli open --state
 ```
 
 `query` returns `columns` with their types, `rows`, `row_count`, `truncated` (the server had more rows than `--limit`, default 100) and `elapsed_ms`. `--timeout SECONDS` (default 60) and Ctrl+C cancel the query on the server.
 
 `profile` looks the table up in the catalog, then computes on the server each column's `count`, `nulls`, `distinct`, `min`, `max` and, for numbers, `quartiles` (`p25`, `p50`, `p75`). `explain` checks the statement as `query` does and returns the plan as a tree of `{operator, object, detail, cost, rows, children}`; with the default estimated plan nothing runs. SQLite and Snowflake estimate no cost or rows. `--plan actual` runs the statement and adds `actual_rows` and `actual_ms` to each step, on SQL Server, Fabric and PostgreSQL. `check FILE` validates a [dashboard](dashboards.md) file without a database; `--run` also runs its queries, read-only, on connections with agent access, and checks each plot's columns. A file with errors exits 1 with kind `invalid_dashboard` and a `diagnostics` list of `{severity, line, message}`. `--help` on each command lists its options and output.
+
+## Working in the open window
+
+`open` hands the running Querent window SQL for a new tab, or files to open, so you see an agent's work and carry on from it. `--run` also runs the SQL there; it needs a connection with **Agents** ticked, and SQL that passes the statement check with only known functions on every database, since the tab's session is not opened read-only. A `.dash` file runs its queries as it opens, so `open` refuses one whose connections do not all have **Agents** ticked. `open --state` prints the window's tabs: id, title, file and connection, and for tabs on a connection with **Agents** ticked, their SQL and the first 20 rows of their result. A result that ran on another connection before the tab was switched stays withheld, and so do tabs on other connections (`withheld: true`).
+
+The window listens on a port on `127.0.0.1` only, and writes the port with a random token to `endpoint.json` in the config folder: owner-only on Linux and macOS, and under your user profile on Windows. A request without the token is refused. With no window running, `open` exits 1 with `not_running`; a `timeout` means nothing was opened.
 
 ## Errors
 
@@ -50,7 +58,7 @@ An error is `{"error": {"kind", "message", "hint"}}` on stderr; `invalid_dashboa
 | Exit | Kinds |
 | --- | --- |
 | 0 | done |
-| 1 | `config`, `auth`, `connect`, `sql`, `connection_lost`, `io`, `invalid_dashboard` |
+| 1 | `config`, `auth`, `connect`, `sql`, `connection_lost`, `io`, `invalid_dashboard`, `not_running` |
 | 2 | `argument`, `unknown_connection`, `unknown_table` |
 | 3 | `agent_access_off`, `not_read_only` |
 | 4 | `timeout` |

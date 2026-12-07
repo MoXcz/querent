@@ -33,6 +33,7 @@ semver.workspace = true
 minisign-verify.workspace = true
 self-replace.workspace = true
 flate2.workspace = true
+getrandom.workspace = true
 tar.workspace = true
 zip.workspace = true
 ignore.workspace = true
