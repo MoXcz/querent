@@ -2,6 +2,17 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
+## Unreleased
+
+### Connections
+
+- Connection groups: named, collapsible sections of the database sidebar for a long list of connections (Prod, Dev, Clients, Agents). Pick or type a group in the connection form, or right-click a connection > Move to group. Right-click a group to rename or ungroup it. Closing a group keeps its connections connected, and the sidebar remembers which groups are closed.
+- Connections an agent may use show a small Agents tag.
+
+### Agents
+
+- `querent-cli connections` adds each connection's `group`, or `null`.
+
 ## 0.12.2
 
 ### Database explorer
