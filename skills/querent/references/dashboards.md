@@ -87,6 +87,8 @@ Each query must be one statement that only reads: `SELECT`, `WITH … SELECT`, `
   - `currency`, with `currency = "€"`; the default is `$`
   - `bytes`
   - `duration`, in seconds
+
+  A `number`, `integer` or `currency` value longer than 12 characters shows as millions, billions or trillions (`$3.75B`).
 - `tone` is one of `neutral`, `accent`, `success`, `warning` or `danger`.
 
 ## Filters

@@ -131,7 +131,7 @@ main { display: grid; grid-template-columns: repeat(12, 1fr); gap: 12px; padding
 .card.success { border-left-color: var(--ok); }
 .card.warning { border-left-color: var(--warn); }
 .card.danger { border-left-color: var(--err); }
-.value { font-size: 28px; font-weight: 600; margin: 0; }
+.value { font-size: clamp(18px, 2.2vw, 28px); font-weight: 600; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .note, .missing { color: var(--muted); font-size: 12px; margin: 4px 0; }
 table { border-collapse: collapse; font-size: 12px; }
 th, td { text-align: left; padding: 3px 12px 3px 0; border-top: 1px solid var(--border); white-space: nowrap; }

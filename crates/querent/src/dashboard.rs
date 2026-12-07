@@ -777,14 +777,21 @@ impl DashboardView {
                 .into_any_element(),
             (PanelKind::Card, Some(QueryState::Done { result, .. })) => {
                 let (value, note) = card_text(panel, result);
+                // Long text gets smaller rather than wrapping at its separators.
+                let number = div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .map(|number| {
+                        if value.chars().count() <= 10 {
+                            number.text_3xl()
+                        } else {
+                            number.text_2xl()
+                        }
+                    })
+                    .child(value);
                 v_flex()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_3xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(value),
-                    )
+                    .child(number)
                     .children(
                         note.map(|note| div().text_sm().text_color(muted).truncate().child(note)),
                     )

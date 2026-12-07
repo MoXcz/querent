@@ -61,7 +61,7 @@ filter "channel" {
 | `histogram` | `query`, `x` (numbers) | rows counted in equal ranges |
 | `heatmap` | `query`, `x`, `series` | `series` values down, shaded by `y` |
 
-`width` is out of 12 columns: cards default to 3, charts to 6, tables and text to 12. A card's `format` is `plain`, `number`, `integer`, `percent`, `currency` (with `currency = "€"`, default `$`), `bytes` or `duration` (seconds); `tone` is `neutral`, `accent`, `success`, `warning` or `danger`.
+`width` is out of 12 columns: cards default to 3, charts to 6, tables and text to 12. A card's `format` is `plain`, `number`, `integer`, `percent`, `currency` (with `currency = "€"`, default `$`), `bytes` or `duration` (seconds). A number, integer or currency longer than 12 characters is shortened to millions, billions or trillions (`$3.75B`). `tone` is `neutral`, `accent`, `success`, `warning` or `danger`.
 
 ## Filters
 
