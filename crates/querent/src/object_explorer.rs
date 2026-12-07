@@ -81,8 +81,10 @@ impl ObjectKey {
 enum NodeId {
     Connection(SharedString),
     Database(SharedString, SharedString),
-    Group(SharedString, SharedString, ObjectKind),
-    Schema(SharedString, SharedString, ObjectKind, SharedString),
+    /// A schema's folder, when objects are grouped by schema.
+    Schema(SharedString, SharedString, SharedString),
+    /// Tables, Views and so on: of one schema, or of the whole database when flat.
+    Group(SharedString, SharedString, Option<SharedString>, ObjectKind),
     Object(ObjectKey),
 }
 
@@ -221,12 +223,24 @@ impl ObjectExplorer {
     ) {
         let kind = object.kind;
         let schema = SharedString::from(object.schema.clone());
-        let path = [
+        let by_schema = settings::get(cx).explorer_group_by_schema;
+        let mut path = vec![
             NodeId::Connection(connection.clone()),
             NodeId::Database(connection.clone(), database.clone()),
-            NodeId::Group(connection.clone(), database.clone(), kind),
-            NodeId::Schema(connection.clone(), database.clone(), kind, schema.clone()),
         ];
+        if by_schema {
+            path.push(NodeId::Schema(
+                connection.clone(),
+                database.clone(),
+                schema.clone(),
+            ));
+        }
+        path.push(NodeId::Group(
+            connection.clone(),
+            database.clone(),
+            by_schema.then(|| schema.clone()),
+            kind,
+        ));
         for id in path {
             self.expanded.insert(id.clone());
             self.ensure_loaded(&id, cx);
@@ -447,7 +461,7 @@ impl ObjectExplorer {
                 self.columns
                     .retain(|key, _| !(&key.connection == connection && &key.database == database));
             }
-            NodeId::Group(connection, database, _) | NodeId::Schema(connection, database, _, _) => {
+            NodeId::Group(connection, database, ..) | NodeId::Schema(connection, database, _) => {
                 return self.refresh(&NodeId::Database(connection.clone(), database.clone()), cx);
             }
             NodeId::Object(key) => {
@@ -626,87 +640,104 @@ impl ObjectExplorer {
                 let Some(objects) = Self::load_rows(self.objects.get(&key), 2, &mut rows) else {
                     continue;
                 };
-                for kind in ObjectKind::ALL {
-                    self.push_group(
-                        &connection,
-                        database,
-                        kind,
-                        &objects,
-                        &filter,
-                        group_by_schema,
-                        &mut rows,
-                    );
+                let place = (&connection, database);
+                if group_by_schema {
+                    self.push_schemas(place, &objects, &filter, &mut rows);
+                } else {
+                    let all: Vec<&CatalogObject> = objects.iter().collect();
+                    for kind in ObjectKind::ALL {
+                        self.push_group(place, None, kind, &all, &filter, &mut rows);
+                    }
                 }
             }
         }
         rows
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one tree level; a struct would only rename them"
-    )]
-    fn push_group(
+    /// Database → schema → Tables, Views, ... → objects; kinds a schema has none of are left out.
+    fn push_schemas(
         &self,
-        connection: &SharedString,
-        database: &SharedString,
-        kind: ObjectKind,
+        place: (&SharedString, &SharedString),
         objects: &[CatalogObject],
         filter: &str,
-        group_by_schema: bool,
+        rows: &mut Vec<Row>,
+    ) {
+        let (connection, database) = place;
+        // In the catalog's order, which follows the server's collation.
+        let mut schemas: Vec<(&str, Vec<&CatalogObject>)> = Vec::new();
+        for object in objects
+            .iter()
+            .filter(|object| matches_filter(object, filter))
+        {
+            match schemas
+                .iter_mut()
+                .find(|(schema, _)| *schema == object.schema)
+            {
+                Some((_, members)) => members.push(object),
+                None => schemas.push((&object.schema, vec![object])),
+            }
+        }
+        if schemas.is_empty() && filter.is_empty() {
+            rows.push(info_row(RowContent::Empty, 2, "None"));
+        }
+        for (schema, members) in schemas {
+            let schema = SharedString::from(schema.to_owned());
+            let id = NodeId::Schema(connection.clone(), database.clone(), schema.clone());
+            let expanded = self.expanded.contains(&id) || !filter.is_empty();
+            rows.push(node_row(id, 2, schema.clone(), Some(expanded)));
+            if !expanded {
+                continue;
+            }
+            for kind in ObjectKind::ALL {
+                let of_kind: Vec<&CatalogObject> = members
+                    .iter()
+                    .copied()
+                    .filter(|object| object.kind == kind)
+                    .collect();
+                if !of_kind.is_empty() {
+                    self.push_group(place, Some(&schema), kind, &of_kind, filter, rows);
+                }
+            }
+        }
+    }
+
+    /// A kind's folder and its objects, named `schema.name` when not under a schema.
+    fn push_group(
+        &self,
+        (connection, database): (&SharedString, &SharedString),
+        schema: Option<&SharedString>,
+        kind: ObjectKind,
+        objects: &[&CatalogObject],
+        filter: &str,
         rows: &mut Vec<Row>,
     ) {
         let matching: Vec<&CatalogObject> = objects
             .iter()
+            .copied()
             .filter(|object| object.kind == kind && matches_filter(object, filter))
             .collect();
         if matching.is_empty() && !filter.is_empty() {
             return;
         }
-        let id = NodeId::Group(connection.clone(), database.clone(), kind);
-        let expanded = self.expanded.contains(&id);
+        let depth = if schema.is_some() { 3 } else { 2 };
+        let id = NodeId::Group(connection.clone(), database.clone(), schema.cloned(), kind);
+        let expanded = self.expanded.contains(&id) || !filter.is_empty();
         let label = format!("{} ({})", kind.plural_label(), matching.len());
-        rows.push(node_row(id, 2, label.into(), Some(expanded)));
+        rows.push(node_row(id, depth, label.into(), Some(expanded)));
         if !expanded {
             return;
         }
         if matching.is_empty() {
-            rows.push(info_row(RowContent::Empty, 3, "None"));
+            rows.push(info_row(RowContent::Empty, depth + 1, "None"));
             return;
         }
-        if !group_by_schema {
-            for object in matching {
-                let label = format!("{}.{}", object.schema, object.name);
-                self.push_object(connection, database, object, 3, label.into(), rows);
-            }
-            return;
-        }
-        let mut schemas: Vec<&str> = matching
-            .iter()
-            .map(|object| object.schema.as_str())
-            .collect();
-        schemas.dedup();
-        for schema in schemas {
-            let schema = SharedString::from(schema.to_owned());
-            let id = NodeId::Schema(connection.clone(), database.clone(), kind, schema.clone());
-            let expanded = self.expanded.contains(&id) || !filter.is_empty();
-            rows.push(node_row(id, 3, schema.clone(), Some(expanded)));
-            if !expanded {
-                continue;
-            }
-            for object in matching
-                .iter()
-                .filter(|object| object.schema == schema.as_ref())
-            {
-                self.push_object(
-                    connection,
-                    database,
-                    object,
-                    4,
-                    object.name.clone().into(),
-                    rows,
-                );
-            }
+        for object in matching {
+            let label = if schema.is_some() {
+                object.name.clone()
+            } else {
+                format!("{}.{}", object.schema, object.name)
+            };
+            self.push_object(connection, database, object, depth + 1, label.into(), rows);
         }
     }
 
