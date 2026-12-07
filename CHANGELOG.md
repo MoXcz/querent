@@ -2,6 +2,13 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
+## 0.12.1
+
+### Dashboards
+
+- Hovering one chart of a dashboard no longer draws a dot in another chart, and its tooltip stays while the pointer is on it.
+- An exported dashboard shows each value on hover, lines included.
+
 ## 0.12.0
 
 ### Agents
