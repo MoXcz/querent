@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::settings;
 use sql_config::files::replace_owner_only;
+pub use sql_config::iceberg::SavedCatalog;
 
 const SESSION_FILE: &str = "session.json";
 
@@ -35,15 +36,6 @@ pub struct Session {
     /// Connection groups shown closed in the database sidebar.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collapsed_groups: Vec<String>,
-}
-
-/// An Iceberg REST catalog in the sidebar; its credential is in the keychain.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SavedCatalog {
-    pub name: String,
-    pub uri: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub warehouse: String,
 }
 
 /// What the sidebar shows.
@@ -207,6 +199,7 @@ mod tests {
                 name: "lake".to_owned(),
                 uri: "http://localhost:8181".to_owned(),
                 warehouse: String::new(),
+                agent_access: sql_config::AgentAccess::ReadOnly,
             }],
             collapsed_groups: vec!["Prod".to_owned()],
         };

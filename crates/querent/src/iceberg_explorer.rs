@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -169,7 +170,7 @@ pub struct IcebergExplorer {
 }
 
 fn secret_key(catalog: &str) -> String {
-    format!("iceberg-catalog:{catalog}")
+    sql_config::iceberg::secret_key(catalog)
 }
 
 /// A `file:` location as a local path, for Reveal in File Manager.
@@ -748,6 +749,10 @@ impl IcebergExplorer {
         let name = text(&current.name, "lake", window, cx);
         let uri = text(&current.uri, "http://localhost:8181", window, cx);
         let warehouse = text(&current.warehouse, "Optional", window, cx);
+        // The dialog redraws from this; a checkbox keeps no state of its own.
+        let agents = std::rc::Rc::new(std::cell::Cell::new(
+            current.agent_access == sql_config::AgentAccess::ReadOnly,
+        ));
         let credential_hint = if editing.is_some() {
             "Unchanged"
         } else {
@@ -775,6 +780,8 @@ impl IcebergExplorer {
             };
             let (name, uri, warehouse, credential) =
                 (name.clone(), uri.clone(), warehouse.clone(), credential.clone());
+            let agents_box = agents.clone();
+            let agents = agents.clone();
             let explorer = explorer.clone();
             let editing = editing.clone();
             dialog
@@ -786,6 +793,15 @@ impl IcebergExplorer {
                         .child(labeled("REST catalog URI", &uri))
                         .child(labeled("Warehouse", &warehouse))
                         .child(labeled("Credential", &credential))
+                        .child(
+                            Checkbox::new("catalog-agents")
+                                .label("Agents: let querent-cli read this catalog's metadata and rows")
+                                .checked(agents_box.get())
+                                .on_click(move |checked: &bool, window, _| {
+                                    agents_box.set(*checked);
+                                    window.refresh();
+                                }),
+                        )
                         .child(div().text_xs().text_color(muted).child(
                             "The credential is kept in the system keychain. Data files are read from local disk.",
                         )),
@@ -800,6 +816,11 @@ impl IcebergExplorer {
                         name: name.read(cx).value().trim().to_owned(),
                         uri: uri.read(cx).value().trim().to_owned(),
                         warehouse: warehouse.read(cx).value().trim().to_owned(),
+                        agent_access: if agents.get() {
+                            sql_config::AgentAccess::ReadOnly
+                        } else {
+                            sql_config::AgentAccess::Off
+                        },
                     };
                     let credential = credential.read(cx).value().trim().to_owned();
                     let editing = editing.clone();

@@ -24,6 +24,7 @@ lake                                   http://localhost:8181
 | REST catalog URI | such as `http://localhost:8181`; `https://` works too |
 | Warehouse | only when the catalog serves several warehouses |
 | Credential | a bearer token, or `client_id:client_secret` for the catalog's OAuth endpoint; kept in the system keychain. When editing, leave it empty to keep the stored one |
+| Agents | lets `querent-cli iceberg` read the catalog's metadata and rows for an agent ([Agents](agents.md)). Off by default |
 
 | To | Do |
 | --- | --- |
