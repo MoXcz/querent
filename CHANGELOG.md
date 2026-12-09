@@ -2,6 +2,14 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
+## Unreleased
+
+### Agents
+
+- `querent-cli dbt list`, `dbt show` and `dbt lineage` read a dbt project from `target/`, as the dbt sidebar does: its models and sources, a model's columns and its SQL with `ref()` resolved, and its lineage. No dbt install or database is needed.
+- `querent-cli iceberg catalogs`, `tables`, `table`, `files` and `preview` read the Iceberg catalogs saved in Querent. A catalog needs the new **Agents** box ticked in its dialog first.
+- New error kinds: `unknown_node` and `unknown_catalog` (exit 2), `no_manifest` (exit 1).
+
 ## 0.13.0
 
 ### Connections
