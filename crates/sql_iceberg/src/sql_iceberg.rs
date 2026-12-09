@@ -33,6 +33,20 @@ pub enum IcebergError {
     NoManifest { snapshot: i64, path: String },
 }
 
+impl IcebergError {
+    /// The catalog has no such table or namespace, as opposed to failing to answer.
+    #[must_use]
+    pub fn is_not_found(&self) -> bool {
+        match self {
+            Self::Iceberg(error) => matches!(
+                error.kind(),
+                iceberg::ErrorKind::TableNotFound | iceberg::ErrorKind::NamespaceNotFound
+            ),
+            Self::NoSnapshot(_) | Self::NotADataFile(_) | Self::NoManifest { .. } => false,
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, IcebergError>;
 
 /// How to reach a REST catalog.

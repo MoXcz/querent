@@ -39,11 +39,19 @@ querent-cli explain -c warehouse --sql "select * from sales.orders where id = 7"
 querent-cli check reports/orders.dash --run
 querent-cli open -c warehouse --sql "select top 10 * from sales.orders" --run
 querent-cli open --state
+querent-cli dbt show fct_orders --project ~/analytics
+querent-cli iceberg preview lake demo.services --limit 20
 ```
 
 `connections` lists each saved connection with its `group` (the user's sidebar section, or `null`), `driver`, `environment` and `agent_access`; only `read_only` ones take the other commands, in whatever group. `query` returns `columns` with their types, `rows`, `row_count`, `truncated` (the server had more rows than `--limit`, default 100) and `elapsed_ms`. `--timeout SECONDS` (default 60) and Ctrl+C cancel the query on the server.
 
 `profile` looks the table up in the catalog, then computes on the server each column's `count`, `nulls`, `distinct`, `min`, `max` and, for numbers, `quartiles` (`p25`, `p50`, `p75`). `explain` checks the statement as `query` does and returns the plan as a tree of `{operator, object, detail, cost, rows, children}`; with the default estimated plan nothing runs. SQLite and Snowflake estimate no cost or rows. `--plan actual` runs the statement and adds `actual_rows` and `actual_ms` to each step, on SQL Server, Fabric and PostgreSQL. `check FILE` validates a [dashboard](dashboards.md) file without a database; `--run` also runs its queries, read-only, on connections with agent access, and checks each plot's columns. A file with errors exits 1 with kind `invalid_dashboard` and a `diagnostics` list of `{severity, line, message}`. `--help` on each command lists its options and output.
+
+## dbt and Iceberg
+
+`querent-cli dbt` reads a dbt project from what dbt wrote in `target/`, as the dbt sidebar does: no dbt install and no database. `dbt list` gives the models, sources, seeds and snapshots (`--filter`, `--kind`); `dbt show NODE` gives a node's columns, its direct parents and children, and its SQL with every `ref()` and `source()` resolved, ready for `query`; `dbt lineage NODE` follows parents and children, every step with `--all`. Without `--project` it looks for `dbt_project.yml` in the current folder and up to four below. A project with no `target/manifest.json` exits 1 with `no_manifest`: run `dbt parse`.
+
+`querent-cli iceberg` reads the REST catalogs added in the Iceberg sidebar, with their saved credentials. Tick **Agents** in a catalog's dialog first; other catalogs are refused with `agent_access_off`. `iceberg catalogs` lists them all; `tables CATALOG`, `table CATALOG NS.TABLE` (fields, partitioning, properties, snapshots), `files CATALOG NS.TABLE` and `preview CATALOG NS.TABLE` (the first rows, deletes applied) read one; `--snapshot ID` reads an earlier snapshot. Table properties whose names suggest a credential read `<withheld>`.
 
 ## Working in the open window
 
@@ -58,8 +66,8 @@ An error is `{"error": {"kind", "message", "hint"}}` on stderr; `invalid_dashboa
 | Exit | Kinds |
 | --- | --- |
 | 0 | done |
-| 1 | `config`, `auth`, `connect`, `sql`, `connection_lost`, `io`, `invalid_dashboard`, `not_running` |
-| 2 | `argument`, `unknown_connection`, `unknown_table` |
+| 1 | `config`, `auth`, `connect`, `sql`, `connection_lost`, `io`, `invalid_dashboard`, `not_running`, `no_manifest` |
+| 2 | `argument`, `unknown_connection`, `unknown_table`, `unknown_node`, `unknown_catalog` |
 | 3 | `agent_access_off`, `not_read_only` |
 | 4 | `timeout` |
 | 130 | `interrupted` (Ctrl+C) |

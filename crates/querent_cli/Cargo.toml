@@ -16,6 +16,8 @@ serde_json.workspace = true
 sql_config.workspace = true
 sql_dash.workspace = true
 sql_db.workspace = true
+sql_dbt.workspace = true
+sql_iceberg.workspace = true
 sql_text.workspace = true
 # Ctrl+C has to cancel the query on the server before the process ends.
 tokio = { workspace = true, features = ["signal"] }

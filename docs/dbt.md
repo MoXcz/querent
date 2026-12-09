@@ -38,4 +38,6 @@ Queries run on the connection you last ran a file from the project's folder on, 
 
 Open Compiled SQL and Preview use `target/compiled/` when it has the model. Without it, `ref()` and `source()` are filled in from the manifest; a model that uses other Jinja (macros, `if` blocks) asks you to compile the project first. A model edited after dbt last wrote the manifest is marked **changed**: its compiled SQL may be old.
 
+An agent reads the same project with `querent-cli dbt list`, `dbt show` and `dbt lineage` ([Agents](agents.md#dbt-and-iceberg)).
+
 Inside `{{ ref('` and `{{ source('` in the editor, completion offers the project's models, sources and source tables.

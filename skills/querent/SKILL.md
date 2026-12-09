@@ -1,6 +1,6 @@
 ---
 name: querent
-description: Read schemas and run read-only SQL on the database connections saved in the Querent SQL editor (SQL Server, Fabric, PostgreSQL, SQLite, Snowflake) through its JSON command line, querent-cli. Use when the user mentions Querent, a connection saved in it, or asks to look at data in one of those databases.
+description: Read schemas and run read-only SQL on the database connections saved in the Querent SQL editor (SQL Server, Fabric, PostgreSQL, SQLite, Snowflake), and read dbt projects and Iceberg catalogs, through its JSON command line, querent-cli. Use when the user mentions Querent, a connection saved in it, a dbt model or an Iceberg table, or asks to look at data in one of those databases.
 ---
 
 <!-- Copyright 2026 JetSquirrel. Adapted from DuckLocal/skills/ducklocal/SKILL.md (Apache-2.0) -->
@@ -20,14 +20,16 @@ Use the real `querent-cli` binary. Never pretend a query ran, and never connect 
 7. Answer from the returned values, naming the connection, the SQL and any truncation. `--format md` gives a Markdown table for the user to read; parse JSON.
 8. To write or fix a dashboard (`.dash`), read [references/dashboards.md](references/dashboards.md) first, then run `querent-cli check FILE --run` after each edit and fix every diagnostic at its line.
 9. To show the user a query in Querent rather than in chat, `querent-cli open -c NAME --sql "SELECT ..."` opens it in a new tab of their window; add `--run` to run it there. `querent-cli open --state` shows what the user has open: each tab's SQL and first rows when its connection allows agents. Ask before opening many tabs.
-10. When a query is slow or the user asks why, `querent-cli explain -c NAME --sql "SELECT ..."` returns the estimated plan without running it: look for scans of large tables and the steps with the largest `cost`. `--plan actual` runs it and reports `actual_rows` and `actual_ms` per step (SQL Server, Fabric, PostgreSQL); ask the user first when the query is heavy.
+10. For a dbt project, `querent-cli dbt list --filter NAME` finds a model, `querent-cli dbt show MODEL` gives its columns, parents, children and SQL with `ref()` resolved, and `querent-cli dbt lineage MODEL --all` follows it up and down. To see a model's data, query its `relation_name` on the connection for the project's warehouse. On `no_manifest`, ask the user to run `dbt parse`; never run dbt yourself.
+11. For Iceberg, `querent-cli iceberg catalogs` lists the catalogs (`agent_access` as for connections); then `tables CATALOG`, `table CATALOG NS.TABLE` for fields and snapshots, `files` for data files, and `preview CATALOG NS.TABLE --limit 20` for rows.
+12. When a query is slow or the user asks why, `querent-cli explain -c NAME --sql "SELECT ..."` returns the estimated plan without running it: look for scans of large tables and the steps with the largest `cost`. `--plan actual` runs it and reports `actual_rows` and `actual_ms` per step (SQL Server, Fabric, PostgreSQL); ask the user first when the query is heavy.
 
 ## Errors
 
 An error is JSON on stderr, `{"error": {"kind", "message", "hint"}}`. Act on `hint` first.
 
-- Exit 2 (`argument`, `unknown_connection`, `unknown_table`): fix the call; the hint lists the saved names or the command that lists tables.
-- Exit 3 `agent_access_off`: the user has not allowed agents on that connection. Tell them; do not try another connection that reaches the same data without asking.
+- Exit 2 (`argument`, `unknown_connection`, `unknown_table`, `unknown_node`, `unknown_catalog`): fix the call; the hint lists the saved names or the command that lists them.
+- Exit 3 `agent_access_off`: the user has not allowed agents on that connection or catalog. Tell them; do not try another connection that reaches the same data without asking.
 - Exit 3 `not_read_only`: only one `SELECT`, `WITH … SELECT`, `VALUES` or `TABLE` statement runs; on SQL Server, Fabric and Snowflake a call to a function the check does not know is refused too. Rewrite without it, or tell the user what you needed.
 - Exit 1 `sql`: read the message, check the schema, fix the SQL. `auth` or `connect`: tell the user; they sign in or fix the connection in Querent.
 - Exit 1 `not_running`: Querent is not open. Ask the user to start it, or answer in chat with `query` instead.

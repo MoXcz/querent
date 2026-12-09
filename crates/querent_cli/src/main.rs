@@ -2,7 +2,9 @@
 //! queries as JSON, for agents. Errors are JSON on stderr with a stable exit code.
 
 mod check;
+mod dbt;
 mod error;
+mod iceberg;
 mod open;
 mod output;
 mod run;
@@ -30,14 +32,17 @@ Usage:
   querent-cli explain -c NAME --sql SQL      A plan (--plan estimated|actual) of one reading statement
   querent-cli open [--sql SQL] [PATH ...]    Show SQL or files in the running Querent window
   querent-cli open --state                   What the Querent window shows
+  querent-cli dbt list|show|lineage          A dbt project's nodes, SQL and lineage, from target/
+  querent-cli iceberg catalogs|tables|table|files|preview
+                                             Iceberg catalogs saved in Querent
   querent-cli --version
 
 Run `querent-cli <command> --help` for its options. Output is one JSON
 object on stdout. An error is {\"error\": {kind, message, hint?}} on stderr.
 
 Exit codes: 0 done; 1 failed (kinds config, auth, connect, sql,
-connection_lost, io, invalid_dashboard, not_running); 2 a mistake in the call (argument, unknown_connection,
-unknown_table); 3 refused (agent_access_off, not_read_only); 4 timeout;
+connection_lost, io, invalid_dashboard, not_running, no_manifest); 2 a mistake in the call (argument,
+unknown_connection, unknown_table, unknown_node, unknown_catalog); 3 refused (agent_access_off, not_read_only); 4 timeout;
 130 Ctrl+C. A timeout and Ctrl+C cancel the query on the server.
 
 A connection is only usable here once the user ticks \"Agents\" in its
@@ -186,6 +191,68 @@ Exit 1 with kind not_running when no window is up, timeout (exit 4) when it
 does not answer in time; then nothing was opened.
 ";
 
+const DBT_HELP: &str = "\
+Usage: querent-cli dbt list [--filter TEXT] [--kind KIND] [--project DIR]
+       querent-cli dbt show NODE [--project DIR]
+       querent-cli dbt lineage NODE [--direction up|down] [--all] [--project DIR]
+
+Reads a dbt project from what dbt wrote in target/ (manifest.json, and
+compiled/ after a compile). Runs no dbt and reaches no database. Without
+--project, looks for dbt_project.yml here and up to 4 folders below.
+
+NODE is a unique id (model.shop.orders), a name (orders), or source.table
+for a source.
+
+list: {project: {name, root, adapter, has_catalog}, nodes: [{unique_id,
+kind, name, folder, materialized, tags, relation_name, stale}]}. Models,
+sources, seeds and snapshots unless --kind (model, source, seed, snapshot,
+test, analysis, macro, exposure). --filter matches part of a name, or
+tag:NAME or group:NAME. stale: the file changed since the manifest was written.
+
+show: {project, node: {... as list, description, file, columns: [{name,
+type, description}], upstream, downstream, sql?: {text, origin, stale},
+sql_error?}}. sql has every ref() and source() resolved: origin compiled
+is dbt's own output, rendered is filled in from the manifest. Run it with
+querent-cli query against the connection for the project's warehouse.
+
+lineage: {project, node, upstream?: [{unique_id, kind, name, steps}],
+downstream?}. Direct parents and children; --all follows every step.
+
+Errors: no_manifest (exit 1) when target/manifest.json is missing: the
+user runs dbt parse. unknown_node (exit 2).
+";
+
+const ICEBERG_HELP: &str = "\
+Usage: querent-cli iceberg catalogs
+       querent-cli iceberg tables CATALOG [--namespace NS]
+       querent-cli iceberg table CATALOG NS.TABLE
+       querent-cli iceberg files CATALOG NS.TABLE [--snapshot ID]
+       querent-cli iceberg preview CATALOG NS.TABLE [--snapshot ID] [--limit N]
+Each but catalogs takes --timeout SECONDS (default 60).
+
+The Iceberg REST catalogs added in Querent's sidebar, with the credential
+it saved. Only catalogs where the user ticked \"Agents\" take the commands
+after catalogs; others are refused with agent_access_off (exit 3).
+
+catalogs: {catalogs: [{name, uri, warehouse, agent_access}]}.
+tables: {catalog, namespaces: [{namespace, tables}], truncated}; 4 levels
+deep, truncated when deeper namespaces were left out.
+table: {catalog, location, format_version, current_snapshot, fields: [{id,
+name, type, required}], partition: [{name, transform}], properties,
+snapshots: [{id, parent, sequence_number, time, operation, summary}]}.
+Properties and summary values whose names look like credentials read
+<withheld>.
+files: {catalog, snapshot, files: [{status, content, path, format,
+partition, records, bytes}], file_count, truncated}; the first 1,000.
+preview: {catalog, snapshot, columns, rows, row_count, truncated}; the
+current snapshot's rows, or --snapshot's, with deletes applied; --limit
+defaults to 100, at most 10000. catalogs shows each uri without a user,
+password or query.
+
+Errors: unknown_catalog, unknown_table (exit 2); connect (exit 1) when the
+catalog cannot be reached.
+";
+
 const DEFAULT_LIMIT: usize = 100;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -242,6 +309,10 @@ fn dispatch(arguments: &[String]) -> Result<String, CliError> {
         "explain" if wants_help => Ok(EXPLAIN_HELP.trim_end().to_owned()),
         "check" if wants_help => Ok(CHECK_HELP.trim_end().to_owned()),
         "open" if wants_help => Ok(OPEN_HELP.trim_end().to_owned()),
+        "dbt" if wants_help => Ok(DBT_HELP.trim_end().to_owned()),
+        "iceberg" if wants_help => Ok(ICEBERG_HELP.trim_end().to_owned()),
+        "dbt" => dbt_command(rest),
+        "iceberg" => iceberg_command(rest),
         "check" => check_command(rest),
         "open" => open::send(&open_request(rest)?),
         "connections" => {
@@ -395,6 +466,244 @@ fn open_request(arguments: &[String]) -> Result<sql_config::handoff::Request, Cl
             .with_hint("querent-cli open --sql \"select 1\" -c NAME"));
     }
     Ok(Request::Open(open))
+}
+
+/// A subcommand's positional arguments, flags with values, and switches.
+struct Parsed {
+    positional: Vec<String>,
+    flags: Flags,
+    switches: Vec<&'static str>,
+}
+
+fn parse_mixed(
+    arguments: &[String],
+    known: &[Flag],
+    switches: &[&'static str],
+    command: &str,
+) -> Result<Parsed, CliError> {
+    let mut positional = Vec::new();
+    let mut values = Vec::new();
+    let mut on = Vec::new();
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
+        if let Some(switch) = switches.iter().find(|switch| **switch == argument) {
+            on.push(*switch);
+        } else if known.iter().any(|flag| flag.long == argument) {
+            values.push(argument.clone());
+            let value = arguments
+                .next()
+                .ok_or_else(|| CliError::argument(format!("{argument} needs a value")))?;
+            values.push(value.clone());
+        } else if argument.starts_with('-') {
+            return Err(
+                CliError::argument(format!("unexpected argument {argument:?}"))
+                    .with_hint(format!("Run querent-cli {command} --help")),
+            );
+        } else {
+            positional.push(argument.clone());
+        }
+    }
+    Ok(Parsed {
+        positional,
+        flags: Flags::parse(&values, known, command)?,
+        switches: on,
+    })
+}
+
+/// The positional arguments, exactly `count` of them, named in the error.
+fn exactly<const N: usize>(
+    positional: Vec<String>,
+    names: &str,
+    command: &str,
+) -> Result<[String; N], CliError> {
+    <[String; N]>::try_from(positional).map_err(|_| {
+        CliError::argument(format!("{command} takes {names}"))
+            .with_hint(format!("Run querent-cli {command} --help"))
+    })
+}
+
+fn dbt_command(arguments: &[String]) -> Result<String, CliError> {
+    let Some((sub, rest)) = arguments.split_first() else {
+        return Err(CliError::argument("dbt needs list, show or lineage")
+            .with_hint("Run querent-cli dbt --help"));
+    };
+    let known = [
+        Flag {
+            long: "--project",
+            short: None,
+        },
+        Flag {
+            long: "--filter",
+            short: None,
+        },
+        Flag {
+            long: "--kind",
+            short: None,
+        },
+        Flag {
+            long: "--direction",
+            short: None,
+        },
+    ];
+    let mut parsed = parse_mixed(rest, &known, &["--all"], "dbt")?;
+    let project = parsed.flags.take("--project").map(std::path::PathBuf::from);
+    let filter = parsed.flags.take("--filter");
+    let kind = parsed.flags.take("--kind");
+    let direction = parsed.flags.take("--direction");
+    let every_step = parsed.switches.contains(&"--all");
+    let unexpected = |what: &str| {
+        Err(
+            CliError::argument(format!("dbt {sub} does not take {what}"))
+                .with_hint("Run querent-cli dbt --help"),
+        )
+    };
+    let work = match sub.as_str() {
+        "list" => {
+            exactly::<0>(parsed.positional, "no NODE", "dbt list")?;
+            if direction.is_some() || every_step {
+                return unexpected("--direction or --all");
+            }
+            dbt::DbtWork::List {
+                filter,
+                kind: kind.as_deref().map(dbt::parse_kind).transpose()?,
+            }
+        }
+        "show" => {
+            let [node] = exactly::<1>(parsed.positional, "one NODE", "dbt show")?;
+            if filter.is_some() || kind.is_some() || direction.is_some() || every_step {
+                return unexpected("--filter, --kind, --direction or --all");
+            }
+            dbt::DbtWork::Show { node }
+        }
+        "lineage" => {
+            let [node] = exactly::<1>(parsed.positional, "one NODE", "dbt lineage")?;
+            if filter.is_some() || kind.is_some() {
+                return unexpected("--filter or --kind");
+            }
+            let directions = match direction.as_deref() {
+                None => vec![sql_dbt::Direction::Upstream, sql_dbt::Direction::Downstream],
+                Some("up") => vec![sql_dbt::Direction::Upstream],
+                Some("down") => vec![sql_dbt::Direction::Downstream],
+                Some(other) => {
+                    return Err(CliError::argument(format!("unknown direction {other:?}"))
+                        .with_hint("Use --direction up or --direction down"));
+                }
+            };
+            dbt::DbtWork::Lineage {
+                node,
+                directions,
+                every_step,
+            }
+        }
+        other => {
+            return Err(CliError::argument(format!("unknown dbt command {other:?}"))
+                .with_hint("Use dbt list, dbt show or dbt lineage"));
+        }
+    };
+    dbt::run(project.as_deref(), &work)
+}
+
+fn iceberg_command(arguments: &[String]) -> Result<String, CliError> {
+    let Some((sub, rest)) = arguments.split_first() else {
+        return Err(
+            CliError::argument("iceberg needs catalogs, tables, table, files or preview")
+                .with_hint("Run querent-cli iceberg --help"),
+        );
+    };
+    let known = [
+        Flag {
+            long: "--namespace",
+            short: None,
+        },
+        Flag {
+            long: "--snapshot",
+            short: None,
+        },
+        Flag {
+            long: "--limit",
+            short: None,
+        },
+        Flag {
+            long: "--timeout",
+            short: None,
+        },
+    ];
+    let mut parsed = parse_mixed(rest, &known, &[], "iceberg")?;
+    let timed = parsed.flags.0.contains_key("--timeout");
+    let timeout = parsed.flags.timeout()?;
+    let namespace = parsed.flags.take("--namespace");
+    let snapshot = parsed
+        .flags
+        .take("--snapshot")
+        .map(|text| {
+            text.parse::<i64>()
+                .map_err(|_| CliError::argument("--snapshot takes a snapshot id"))
+        })
+        .transpose()?;
+    let limit = parsed
+        .flags
+        .take("--limit")
+        .map(|text| {
+            text.parse::<usize>()
+                .ok()
+                .filter(|limit| (1..=iceberg::MAX_PREVIEW_ROWS).contains(limit))
+                .ok_or_else(|| CliError::argument("--limit takes a whole number from 1 to 10000"))
+        })
+        .transpose()?;
+    let refuse = |what: &str| -> Result<String, CliError> {
+        Err(
+            CliError::argument(format!("iceberg {sub} does not take {what}"))
+                .with_hint("Run querent-cli iceberg --help"),
+        )
+    };
+    let (catalog, work) = match sub.as_str() {
+        "catalogs" => {
+            exactly::<0>(parsed.positional, "no arguments", "iceberg catalogs")?;
+            if namespace.is_some() || snapshot.is_some() || limit.is_some() || timed {
+                return refuse("--namespace, --snapshot, --limit or --timeout");
+            }
+            return iceberg::list_catalogs();
+        }
+        "tables" => {
+            let [catalog] = exactly::<1>(parsed.positional, "CATALOG", "iceberg tables")?;
+            if snapshot.is_some() || limit.is_some() {
+                return refuse("--snapshot or --limit");
+            }
+            let namespace = namespace.map(|text| text.split('.').map(str::to_owned).collect());
+            (catalog, iceberg::IcebergWork::Tables { namespace })
+        }
+        "table" | "files" | "preview" => {
+            let [catalog, table] = exactly::<2>(parsed.positional, "CATALOG NS.TABLE", "iceberg")?;
+            if namespace.is_some() {
+                return refuse("--namespace");
+            }
+            let work = match sub.as_str() {
+                "table" if snapshot.is_some() || limit.is_some() => {
+                    return refuse("--snapshot or --limit");
+                }
+                "table" => iceberg::IcebergWork::Table { table },
+                "files" if limit.is_some() => return refuse("--limit"),
+                "files" => iceberg::IcebergWork::Files { table, snapshot },
+                _ => iceberg::IcebergWork::Preview {
+                    table,
+                    snapshot,
+                    limit: limit.unwrap_or(DEFAULT_LIMIT),
+                },
+            };
+            (catalog, work)
+        }
+        other => {
+            return Err(
+                CliError::argument(format!("unknown iceberg command {other:?}"))
+                    .with_hint("Use catalogs, tables, table, files or preview"),
+            );
+        }
+    };
+    iceberg::run(&iceberg::IcebergRequest {
+        catalog,
+        timeout,
+        work,
+    })
 }
 
 fn read_sql_file(path: &str) -> Result<String, CliError> {

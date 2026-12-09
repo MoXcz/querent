@@ -95,7 +95,7 @@ fn run_all(
                 outcome = Some(work.await?);
                 Ok(String::new())
             }),
-            &cancel,
+            Some(&cancel),
             timeout,
         )
         .await;

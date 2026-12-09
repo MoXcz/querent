@@ -316,14 +316,15 @@ async fn run_on_server(
         }
         answer
     };
-    until_stopped(work, &cancel, request.timeout).await
+    until_stopped(work, Some(&cancel), request.timeout).await
 }
 
 /// Runs `work` until it ends, the timeout passes or Ctrl+C is pressed. A stop
-/// cancels on the server through `cancel` and waits a moment for that to land.
+/// cancels on the server through `cancel` and waits a moment for that to land;
+/// with no `cancel` the work only reads, so it is dropped.
 pub(crate) async fn until_stopped(
     work: impl Future<Output = Result<String, CliError>>,
-    cancel: &CancelHandle,
+    cancel: Option<&CancelHandle>,
     timeout: Duration,
 ) -> Result<String, CliError> {
     tokio::pin!(work);
@@ -337,9 +338,24 @@ pub(crate) async fn until_stopped(
             ErrorKind::Interrupted
         }
     };
+    let timed_out = stopped == ErrorKind::Timeout;
+    let Some(cancel) = cancel else {
+        let error = CliError::new(
+            stopped,
+            if timed_out {
+                format!("stopped after {} s", timeout.as_secs())
+            } else {
+                "stopped by Ctrl+C".to_owned()
+            },
+        );
+        return Err(if timed_out {
+            error.with_hint("Narrow the request, or pass a larger --timeout if the user agrees")
+        } else {
+            error
+        });
+    };
     cancel.cancel();
     let landed = tokio::time::timeout(CANCEL_GRACE, &mut work).await.is_ok();
-    let timed_out = stopped == ErrorKind::Timeout;
     let message = if timed_out {
         format!("stopped after {} s", timeout.as_secs())
     } else {

@@ -7043,6 +7043,8 @@ dependencies = [
  "sql_config",
  "sql_dash",
  "sql_db",
+ "sql_dbt",
+ "sql_iceberg",
  "sql_text",
  "tokio",
  "tracing",

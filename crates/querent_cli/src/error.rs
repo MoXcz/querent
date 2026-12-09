@@ -34,6 +34,12 @@ pub enum ErrorKind {
     InvalidDashboard,
     /// `open` found no Querent window to talk to.
     NotRunning,
+    /// No dbt node has that name.
+    UnknownNode,
+    /// The dbt project has no `target/manifest.json` yet.
+    NoManifest,
+    /// No saved Iceberg catalog has that name.
+    UnknownCatalog,
 }
 
 impl ErrorKind {
@@ -54,10 +60,13 @@ impl ErrorKind {
             Self::Io => "io",
             Self::InvalidDashboard => "invalid_dashboard",
             Self::NotRunning => "not_running",
+            Self::UnknownNode => "unknown_node",
+            Self::NoManifest => "no_manifest",
+            Self::UnknownCatalog => "unknown_catalog",
         }
     }
 
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 18] = [
         Self::Argument,
         Self::UnknownConnection,
         Self::UnknownTable,
@@ -73,6 +82,9 @@ impl ErrorKind {
         Self::Io,
         Self::InvalidDashboard,
         Self::NotRunning,
+        Self::UnknownNode,
+        Self::NoManifest,
+        Self::UnknownCatalog,
     ];
 
     /// The kind named `name`, as the Querent window reports it.
@@ -84,7 +96,11 @@ impl ErrorKind {
     /// for Ctrl+C as shells report it, and 1 for any other failure.
     pub fn exit_code(self) -> u8 {
         match self {
-            Self::Argument | Self::UnknownConnection | Self::UnknownTable => 2,
+            Self::Argument
+            | Self::UnknownConnection
+            | Self::UnknownTable
+            | Self::UnknownNode
+            | Self::UnknownCatalog => 2,
             Self::AgentAccessOff | Self::NotReadOnly => 3,
             Self::Timeout => 4,
             Self::Interrupted => 130,
@@ -95,7 +111,8 @@ impl ErrorKind {
             | Self::ConnectionLost
             | Self::Io
             | Self::InvalidDashboard
-            | Self::NotRunning => 1,
+            | Self::NotRunning
+            | Self::NoManifest => 1,
         }
     }
 }
@@ -164,7 +181,10 @@ impl CliError {
             | ErrorKind::Interrupted
             | ErrorKind::Io
             | ErrorKind::InvalidDashboard
-            | ErrorKind::NotRunning => error,
+            | ErrorKind::NotRunning
+            | ErrorKind::UnknownNode
+            | ErrorKind::NoManifest
+            | ErrorKind::UnknownCatalog => error,
         }
     }
 
