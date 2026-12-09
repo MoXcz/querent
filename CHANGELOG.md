@@ -2,7 +2,7 @@
 
 Querent shows a version's section once, at the first start after an update, and under "What's new" in the command palette. The release job copies the same section into the GitHub release, and fails when the tag has no section here.
 
-## Unreleased
+## 0.14.0
 
 ### Agents
 
