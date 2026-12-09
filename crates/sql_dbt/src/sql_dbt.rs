@@ -235,7 +235,9 @@ impl Project {
     /// raw code rendered from the manifest. Blocking: reads the compiled file.
     pub fn preview_sql(&self, node: &Node) -> Result<PreviewSql, RenderError> {
         let stale = self.stale.contains(&node.unique_id);
-        if let Ok(sql) = std::fs::read_to_string(self.compiled_file_of(node)) {
+        // The manifest names the file; one naming `../` must not read outside target/.
+        let inside = stays_inside(&node.package_name) && stays_inside(&node.original_file_path);
+        if inside && let Ok(sql) = std::fs::read_to_string(self.compiled_file_of(node)) {
             return Ok(PreviewSql {
                 sql: sql.trim().to_owned(),
                 origin: SqlOrigin::Compiled,
@@ -304,6 +306,13 @@ impl Project {
     }
 }
 
+/// Whether a relative path from a manifest stays below the folder it is joined to.
+fn stays_inside(path: &str) -> bool {
+    Path::new(path)
+        .components()
+        .all(|component| matches!(component, std::path::Component::Normal(_)))
+}
+
 /// The folder a node is listed under: its file's folder below `models/`, `seeds/`
 /// and so on, or the source group for sources.
 #[must_use]
@@ -340,6 +349,14 @@ pub fn matches_filter(node: &Node, filter: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifest_paths_stay_inside_the_project() {
+        assert!(stays_inside("models/staging/stg_orders.sql"));
+        assert!(!stays_inside("../../etc/passwd"));
+        assert!(!stays_inside("/etc/passwd"));
+        assert!(!stays_inside("models/../../secret.sql"));
+    }
 
     struct TempProject(PathBuf);
 
